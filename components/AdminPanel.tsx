@@ -73,9 +73,9 @@ const PotentialWinners: React.FC<{ gameId: string; gameName?: string; winningNum
         .filter(Boolean) as { name: string; betWinningStake: number }[];
 
     if (matchingBets.length === 0) return (
-        <div className="mt-4 p-3 bg-emerald-500/10 border border-emerald-500/20 rounded-xl space-y-1">
-            <p className="text-[9px] font-black text-emerald-500 uppercase tracking-widest text-center">No Winners for this number</p>
-            <p className="text-[9px] font-mono text-slate-400 text-center">Pool: PKR {totalPool.toLocaleString()}</p>
+        <div className="mt-4 p-3 bg-amber-500/10 border border-amber-500/20 rounded-xl space-y-1">
+            <p className="text-[9px] font-black text-amber-400 uppercase tracking-widest text-center">No Winners — Saved to Secret Wallet</p>
+            <p className="text-[9px] font-mono text-slate-300 text-center">90% Vault: PKR {winnerPool.toLocaleString()} | 10% Comm: PKR {commission.toLocaleString()}</p>
         </div>
     );
 
@@ -125,6 +125,11 @@ const AdminPanel: React.FC<any> = ({
     const [selectedUser, setSelectedUser] = useState<User | undefined>(undefined);
     const [selectedGameForConfig, setSelectedGameForConfig] = useState<Game | undefined>(undefined);
     const [viewingLedger, setViewingLedger] = useState<any>(null);
+    const [showSecretBalance, setShowSecretBalance] = useState(false);
+    const [isSecretLedgerOpen, setIsSecretLedgerOpen] = useState(false);
+    const [transferAmount, setTransferAmount] = useState('');
+    const [transferStatus, setTransferStatus] = useState<{ type: 'success' | 'error'; message: string } | null>(null);
+    const [isTransferring, setIsTransferring] = useState(false);
     const { fetchWithAuth } = useAuth();
 
     // Bet Search State
@@ -181,6 +186,30 @@ const AdminPanel: React.FC<any> = ({
             await fetchWithAuth(`/api/admin/limits/${id}`, { method: 'DELETE' });
             refreshAnalyticalData();
         } catch (e) {}
+    };
+
+    const handleSecretTransfer = async (e: React.FormEvent) => {
+        e.preventDefault();
+        const amt = parseFloat(transferAmount);
+        if (!amt || isNaN(amt) || amt <= 0) {
+            setTransferStatus({ type: 'error', message: 'Enter a valid amount greater than 0.' });
+            return;
+        }
+        setIsTransferring(true);
+        setTransferStatus(null);
+        try {
+            await fetchWithAuth('/api/admin/secret-wallet/transfer', {
+                method: 'POST',
+                body: JSON.stringify({ amount: amt })
+            });
+            setTransferAmount('');
+            setTransferStatus({ type: 'success', message: `Transferred PKR ${amt.toLocaleString()} to Main Wallet.` });
+            await refreshAnalyticalData();
+        } catch (err: any) {
+            setTransferStatus({ type: 'error', message: err.message || 'Transfer failed.' });
+        } finally {
+            setIsTransferring(false);
+        }
     };
 
     const filteredBets = useMemo(() => {
@@ -241,6 +270,80 @@ const AdminPanel: React.FC<any> = ({
                         <StatCard title="Net Profit" value={`PKR ${summary.totals.netProfit.toLocaleString()}`} color="text-red-500" icon={Icons.wallet} />
                     </div>
 
+                    {/* ADMIN SECRET WALLET VAULT */}
+                    <div className="bg-gradient-to-br from-slate-900/90 via-slate-900/70 to-amber-950/20 rounded-[2.5rem] border border-amber-500/20 p-6 sm:p-8 shadow-2xl">
+                        <div className="flex flex-col lg:flex-row lg:items-center justify-between gap-6">
+                            <div className="space-y-2">
+                                <div className="flex items-center gap-3">
+                                    <span className="px-3 py-1 rounded-full bg-amber-500/10 border border-amber-500/20 text-amber-400 text-[9px] font-black uppercase tracking-widest">
+                                        Admin Only Vault
+                                    </span>
+                                    <span className="text-[10px] font-bold text-slate-400 uppercase tracking-widest">
+                                        Unclaimed 90% Pools (No Winners)
+                                    </span>
+                                </div>
+                                <div className="flex items-center gap-4">
+                                    <p className="text-3xl sm:text-4xl font-black russo text-amber-400 tracking-tighter">
+                                        {showSecretBalance
+                                            ? `PKR ${(admin?.secretWallet ?? summary.totals.secretWallet ?? 0).toLocaleString(undefined, { minimumFractionDigits: 2, maximumFractionDigits: 2 })}`
+                                            : 'PKR ••••••'}
+                                    </p>
+                                    <button
+                                        type="button"
+                                        onClick={() => setShowSecretBalance(prev => !prev)}
+                                        className="p-2.5 rounded-xl bg-slate-950/70 border border-white/10 text-slate-400 hover:text-amber-400 transition-colors"
+                                        title={showSecretBalance ? 'Hide Secret Balance' : 'Reveal Secret Balance'}
+                                    >
+                                        {showSecretBalance ? Icons.eyeOff : Icons.eye}
+                                    </button>
+                                </div>
+                                <p className="text-[10px] font-mono text-slate-400">
+                                    Main Admin Wallet (10% Commission): <span className="text-white font-bold">PKR {(admin?.wallet ?? 0).toLocaleString(undefined, { minimumFractionDigits: 2, maximumFractionDigits: 2 })}</span>
+                                </p>
+                            </div>
+
+                            <div className="flex flex-col sm:flex-row items-stretch sm:items-center gap-3">
+                                <form onSubmit={handleSecretTransfer} className="flex items-center gap-2">
+                                    <input
+                                        type="number"
+                                        step="0.01"
+                                        min="0.01"
+                                        placeholder="Transfer PKR..."
+                                        value={transferAmount}
+                                        onChange={e => setTransferAmount(e.target.value)}
+                                        className="w-40 bg-slate-950/80 border border-white/10 rounded-xl px-4 py-3 text-xs text-white font-mono focus:outline-none focus:border-amber-500/50"
+                                    />
+                                    <button
+                                        type="button"
+                                        onClick={() => setTransferAmount(String(admin?.secretWallet ?? summary.totals.secretWallet ?? 0))}
+                                        className="px-3 py-3 rounded-xl bg-slate-800 hover:bg-slate-700 text-slate-300 text-[10px] font-black uppercase tracking-widest transition-colors"
+                                    >
+                                        Max
+                                    </button>
+                                    <button
+                                        type="submit"
+                                        disabled={isTransferring}
+                                        className="px-5 py-3 rounded-xl bg-amber-500 hover:bg-amber-400 disabled:opacity-50 text-slate-950 text-[10px] font-black uppercase tracking-widest transition-all"
+                                    >
+                                        {isTransferring ? 'Moving...' : 'To Main Wallet'}
+                                    </button>
+                                </form>
+                                <button
+                                    type="button"
+                                    onClick={() => setIsSecretLedgerOpen(true)}
+                                    className="px-5 py-3 rounded-xl bg-slate-950/80 border border-amber-500/30 hover:border-amber-400 text-amber-400 text-[10px] font-black uppercase tracking-widest transition-all"
+                                >
+                                    Secret Ledger
+                                </button>
+                            </div>
+                        </div>
+                        {transferStatus && (
+                            <p className={`mt-4 text-xs font-bold ${transferStatus.type === 'success' ? 'text-emerald-400' : 'text-red-400'}`}>
+                                {transferStatus.message}
+                            </p>
+                        )}
+                    </div>
+
                     <div className="bg-slate-900/40 rounded-[2.5rem] border border-white/5 overflow-hidden">
                         <div className="p-8 border-b border-white/5">
                             <h3 className="text-sm font-black text-slate-400 uppercase tracking-widest">Global Market Performance</h3>
@@ -252,7 +355,9 @@ const AdminPanel: React.FC<any> = ({
                                         <th className="p-5 text-[9px] font-black text-slate-500 uppercase tracking-widest">Market</th>
                                         <th className="p-5 text-[9px] font-black text-slate-500 uppercase tracking-widest">Result</th>
                                         <th className="p-5 text-[9px] font-black text-slate-500 uppercase tracking-widest text-right">Stake</th>
-                                        <th className="p-5 text-[9px] font-black text-slate-500 uppercase tracking-widest text-right">Payouts</th>
+                                        <th className="p-5 text-[9px] font-black text-slate-500 uppercase tracking-widest text-right">10% Comm</th>
+                                        <th className="p-5 text-[9px] font-black text-slate-500 uppercase tracking-widest text-right">90% Payout</th>
+                                        <th className="p-5 text-[9px] font-black text-slate-500 uppercase tracking-widest text-right">Secret Saved</th>
                                         <th className="p-5 text-[9px] font-black text-slate-500 uppercase tracking-widest text-right">Net</th>
                                     </tr>
                                 </thead>
@@ -262,7 +367,9 @@ const AdminPanel: React.FC<any> = ({
                                             <td className="p-5 text-white font-black uppercase tracking-widest">{g.gameName}</td>
                                             <td className="p-5"><span className="bg-slate-950 px-3 py-1 rounded-lg border border-white/10 text-amber-500 russo">{g.winningNumber}</span></td>
                                             <td className="p-5 text-right">{g.totalStake.toLocaleString()}</td>
+                                            <td className="p-5 text-right text-amber-400">{(g.totalCommissions || 0).toLocaleString()}</td>
                                             <td className="p-5 text-right text-emerald-500">{g.totalPayouts.toLocaleString()}</td>
+                                            <td className="p-5 text-right text-sky-400">{(g.savedToSecret || 0).toLocaleString()}</td>
                                             <td className="p-5 text-right font-black text-white">{g.netProfit.toLocaleString()}</td>
                                         </tr>
                                     ))}
@@ -665,6 +772,40 @@ const AdminPanel: React.FC<any> = ({
                                     <td className="p-4 text-right font-bold text-white">PKR {e.balance.toFixed(2)}</td>
                                 </tr>
                             ))}
+                        </tbody>
+                    </table>
+                </div>
+            </Modal>
+
+            <Modal isOpen={isSecretLedgerOpen} onClose={() => setIsSecretLedgerOpen(false)} title="Admin Secret Wallet Ledger" size="xl" themeColor="amber">
+                <div className="bg-slate-950/50 rounded-3xl border border-white/5 overflow-hidden">
+                    <table className="w-full text-left font-mono text-[10px]">
+                        <thead className="bg-white/5">
+                            <tr>
+                                <th className="p-4 text-slate-500 uppercase">Timestamp</th>
+                                <th className="p-4 text-slate-500 uppercase">Narration</th>
+                                <th className="p-4 text-slate-500 uppercase text-right">Debit</th>
+                                <th className="p-4 text-slate-500 uppercase text-right">Credit</th>
+                                <th className="p-4 text-slate-500 uppercase text-right">Balance</th>
+                            </tr>
+                        </thead>
+                        <tbody className="divide-y divide-white/5">
+                            {[...(admin?.secretLedger || [])].reverse().map((e: LedgerEntry) => (
+                                <tr key={e.id}>
+                                    <td className="p-4 text-slate-400">{new Date(e.timestamp).toLocaleString()}</td>
+                                    <td className="p-4 text-white uppercase">{e.description}</td>
+                                    <td className="p-4 text-right text-red-400">-{Number(e.debit).toFixed(2)}</td>
+                                    <td className="p-4 text-right text-emerald-400">+{Number(e.credit).toFixed(2)}</td>
+                                    <td className="p-4 text-right font-bold text-amber-400">PKR {Number(e.balance).toFixed(2)}</td>
+                                </tr>
+                            ))}
+                            {(!admin?.secretLedger || admin.secretLedger.length === 0) && (
+                                <tr>
+                                    <td colSpan={5} className="p-12 text-center text-slate-500 uppercase tracking-widest">
+                                        No secret wallet entries yet
+                                    </td>
+                                </tr>
+                            )}
                         </tbody>
                     </table>
                 </div>

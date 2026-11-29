@@ -54,9 +54,11 @@ export interface Admin {
   name: string;
   password: string;
   wallet: number;
+  secretWallet?: number;
   prizeRates: PrizeRates;
   avatarUrl?: string;
   ledger: LedgerEntry[];
+  secretLedger?: LedgerEntry[];
 }
 
 export interface Game {

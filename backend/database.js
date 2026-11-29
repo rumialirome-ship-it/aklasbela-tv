@@ -57,6 +57,9 @@ const connect = () => {
         try {
             db.prepare("ALTER TABLE games ADD COLUMN isVisible INTEGER DEFAULT 1").run();
         } catch (e) {}
+        try {
+            db.prepare("ALTER TABLE admins ADD COLUMN secretWallet REAL NOT NULL DEFAULT 0").run();
+        } catch (e) {}
 
         console.log('[DB] Database connected.');
         return true;
@@ -85,10 +88,15 @@ const findAccountById = (id, table) => {
         if (!account) return null;
         
         if (table !== 'games') {
-            account.ledger = db.prepare('SELECT * FROM ledgers WHERE LOWER(accountId) = LOWER(?) ORDER BY timestamp ASC').all(id);
+            const expectedType = table.slice(0, -1).toUpperCase();
+            account.ledger = db.prepare('SELECT * FROM ledgers WHERE LOWER(accountId) = LOWER(?) AND UPPER(accountType) = ? ORDER BY timestamp ASC').all(id, expectedType);
+            if (table === 'admins') {
+                account.secretWallet = Number(account.secretWallet) || 0;
+                account.secretLedger = db.prepare("SELECT * FROM ledgers WHERE LOWER(accountId) = LOWER(?) AND accountType = 'ADMIN_SECRET' ORDER BY timestamp ASC").all(id);
+            }
         } else {
             account.isMarketOpen = isGameOpen(account.drawTime);
-            account.isVisible = !!account.isVisible;
+            account.isVisible = account.isVisible !== 0;
             const poolRow = db.prepare('SELECT COALESCE(SUM(totalAmount), 0) as totalPool FROM bets WHERE gameId = ?').get(account.id);
             account.totalPool = poolRow ? poolRow.totalPool : 0;
             account.winnerPool = Math.round(account.totalPool * 0.90 * 100) / 100;
@@ -158,7 +166,7 @@ const getAllFromTable = (table, withLedger = false) => {
                 if (withLedger && acc.id) acc.ledger = db.prepare('SELECT * FROM ledgers WHERE LOWER(accountId) = LOWER(?) ORDER BY timestamp ASC').all(acc.id);
                 if (table === 'games' && acc.drawTime) {
                     acc.isMarketOpen = isGameOpen(acc.drawTime);
-                    acc.isVisible = !!acc.isVisible;
+                    acc.isVisible = acc.isVisible !== 0;
                     const totalPool = gamePoolMap ? (gamePoolMap.get(acc.id) || 0) : 0;
                     acc.totalPool = totalPool;
                     acc.winnerPool = Math.round(totalPool * 0.90 * 100) / 100;
@@ -208,6 +216,33 @@ const addLedgerEntry = (accountId, accountType, description, debit, credit) => {
     db.prepare(`UPDATE ${table} SET wallet = ? WHERE LOWER(id) = LOWER(?)`).run(newBalance, accountId);
 };
 
+const addSecretWalletLedgerEntry = (adminId, description, debit, credit) => {
+    const adminRow = db.prepare('SELECT secretWallet FROM admins WHERE LOWER(id) = LOWER(?)').get(adminId);
+    const lastBalance = adminRow ? (Number(adminRow.secretWallet) || 0) : 0;
+    if (debit > 0 && lastBalance < debit) {
+        throw { status: 400, message: 'Insufficient funds in Secret Wallet.' };
+    }
+    const newBalance = Math.round((lastBalance - debit + credit) * 100) / 100;
+    db.prepare('INSERT INTO ledgers (id, accountId, accountType, timestamp, description, debit, credit, balance) VALUES (?, ?, ?, ?, ?, ?, ?, ?)').run(
+        uuidv4(), adminId, 'ADMIN_SECRET', new Date().toISOString(), description, debit, credit, newBalance
+    );
+    db.prepare('UPDATE admins SET secretWallet = ? WHERE LOWER(id) = LOWER(?)').run(newBalance, adminId);
+};
+
+const transferFromSecretWallet = (adminId, amount) => {
+    const amt = Number(amount);
+    if (!amt || isNaN(amt) || amt <= 0) {
+        throw { status: 400, message: 'Invalid transfer amount.' };
+    }
+    let updatedAdmin;
+    runInTransaction(() => {
+        addSecretWalletLedgerEntry(adminId, 'Transfer to Main Admin Wallet', amt, 0);
+        addLedgerEntry(adminId, 'ADMIN', 'Transfer from Secret Wallet', 0, amt);
+        updatedAdmin = findAccountById(adminId, 'admins');
+    });
+    return updatedAdmin;
+};
+
 const settleGamePayoutsInternal = (gameId) => {
     const game = db.prepare('SELECT * FROM games WHERE id = ?').get(gameId);
     if (!game || !game.winningNumber || game.payoutsApproved || game.winningNumber.endsWith('_')) {
@@ -233,7 +268,7 @@ const settleGamePayoutsInternal = (gameId) => {
         }
     });
 
-    if (totalWinningStake > 0 && winnerPool > 0 && admin) {
+    if (totalWinningStake > 0 && winnerPool > 0) {
         let distributed = 0;
         winningEntries.forEach(({ bet, betWinningStake }, index) => {
             const user = allUsers[bet.userId];
@@ -245,13 +280,20 @@ const settleGamePayoutsInternal = (gameId) => {
             if (userPrize > 0) {
                 distributed = Math.round((distributed + userPrize) * 100) / 100;
                 addLedgerEntry(user.id, 'USER', `Winner Pool (90%): ${game.name}`, 0, userPrize);
-                addLedgerEntry(admin.id, 'ADMIN', `Winner Payout: ${user.name} (${game.name})`, userPrize, 0);
             }
         });
+    } else if (winnerPool > 0 && admin) {
+        addSecretWalletLedgerEntry(admin.id, `Unclaimed 90% Pool (No Winners): ${game.name}`, 0, winnerPool);
     }
 
     db.prepare('UPDATE games SET payoutsApproved = 1 WHERE id = ?').run(gameId);
-    return { totalPool, platformCommission, winnerPool, winnersCount: winningEntries.length };
+    return {
+        totalPool,
+        platformCommission,
+        winnerPool,
+        winnersCount: winningEntries.length,
+        savedToSecretWallet: totalWinningStake === 0 ? winnerPool : 0
+    };
 };
 
 const declareWinnerForGame = (gameId, winningNumber) => {
@@ -326,12 +368,14 @@ const getFinancialSummary = () => {
     if (!db) return null;
     const games = db.prepare('SELECT * FROM games WHERE winningNumber IS NOT NULL').all();
     const allBets = db.prepare('SELECT * FROM bets').all().map(b => ({...b, numbers: JSON.parse(b.numbers)}));
+    const adminRow = db.prepare("SELECT secretWallet FROM admins WHERE LOWER(id) = 'guru'").get();
     const summary = games.map(game => {
         const gameBets = allBets.filter(b => b.gameId === game.id);
         const totalStake = gameBets.reduce((s, b) => s + b.totalAmount, 0);
         const houseCommission = Math.round(totalStake * 0.10 * 100) / 100;
         const winnerPool = Math.round((totalStake - houseCommission) * 100) / 100;
         let payouts = 0;
+        let savedToSecret = 0;
         if (!game.winningNumber.endsWith('_')) {
             let totalWinningStake = 0;
             gameBets.forEach(bet => {
@@ -339,6 +383,8 @@ const getFinancialSummary = () => {
             });
             if (totalWinningStake > 0) {
                 payouts = winnerPool;
+            } else if (winnerPool > 0) {
+                savedToSecret = winnerPool;
             }
         }
         return {
@@ -346,12 +392,29 @@ const getFinancialSummary = () => {
             winningNumber: game.winningNumber,
             totalStake,
             totalPayouts: payouts,
+            savedToSecret,
             totalDealerProfit: 0,
             totalCommissions: houseCommission,
-            netProfit: Math.round((totalStake - payouts) * 100) / 100
+            netProfit: Math.round((houseCommission + savedToSecret) * 100) / 100
         };
     });
-    const totals = summary.reduce((t, g) => { t.totalStake += g.totalStake; t.totalPayouts += g.totalPayouts; t.totalDealerProfit += g.totalDealerProfit; t.totalCommissions += g.totalCommissions; t.netProfit += g.netProfit; return t; }, { totalStake: 0, totalPayouts: 0, totalDealerProfit: 0, totalCommissions: 0, netProfit: 0 });
+    const totals = summary.reduce((t, g) => {
+        t.totalStake += g.totalStake;
+        t.totalPayouts += g.totalPayouts;
+        t.totalSavedToSecret += g.savedToSecret;
+        t.totalDealerProfit += g.totalDealerProfit;
+        t.totalCommissions += g.totalCommissions;
+        t.netProfit += g.netProfit;
+        return t;
+    }, {
+        totalStake: 0,
+        totalPayouts: 0,
+        totalSavedToSecret: 0,
+        totalDealerProfit: 0,
+        totalCommissions: 0,
+        netProfit: 0,
+        secretWallet: adminRow ? (Number(adminRow.secretWallet) || 0) : 0
+    });
     return { games: summary.sort((a,b) => a.gameName.localeCompare(b.gameName)), totals, totalBets: allBets.length };
 };
 
@@ -572,8 +635,11 @@ const placeBulkBets = (uId, gId, groups, placedBy = 'USER') => {
 
         if (user.wallet < requestTotal) throw { status: 400, message: `Insufficient Balance: Node liquidity too low for entry.` };
         
+        const adminCommission = Math.round(requestTotal * 0.10 * 100) / 100;
         addLedgerEntry(user.id, 'USER', `Ticket Entry: ${game.name}`, requestTotal, 0);
-        addLedgerEntry(admin.id, 'ADMIN', `Pool Entry: ${game.name} (${user.name})`, 0, requestTotal);
+        if (adminCommission > 0) {
+            addLedgerEntry(admin.id, 'ADMIN', `Commission (10%): ${game.name} (${user.name})`, 0, adminCommission);
+        }
 
         const created = [];
         groups.forEach(g => {
@@ -641,5 +707,5 @@ function resetAllGames() {
 }
 
 module.exports = {
-    connect, isSchemaValid, findAccountById, findAccountForLogin, updatePassword, getAllFromTable, runInTransaction, addLedgerEntry, createDealer, updateDealer, findUsersByDealerId, findUserByDealer, findBetsByUserId, createUser, updateUser, updateUserByAdmin, deleteUserByDealer, toggleAccountRestrictionByAdmin, toggleUserRestrictionByDealer, declareWinnerForGame, updateWinningNumber, approvePayoutsForGame, findBetsByDealerId, findBetsByGameId, toggleGameVisibility, getFinancialSummary, getNumberStakeSummary, placeBulkBets, updateGame, updateGameDrawTime, resetAllGames, getAllNumberLimits, saveNumberLimit, deleteNumberLimit
+    connect, isSchemaValid, findAccountById, findAccountForLogin, updatePassword, getAllFromTable, runInTransaction, addLedgerEntry, transferFromSecretWallet, createDealer, updateDealer, findUsersByDealerId, findUserByDealer, findBetsByUserId, createUser, updateUser, updateUserByAdmin, deleteUserByDealer, toggleAccountRestrictionByAdmin, toggleUserRestrictionByDealer, declareWinnerForGame, updateWinningNumber, approvePayoutsForGame, findBetsByDealerId, findBetsByGameId, toggleGameVisibility, getFinancialSummary, getNumberStakeSummary, placeBulkBets, updateGame, updateGameDrawTime, resetAllGames, getAllNumberLimits, saveNumberLimit, deleteNumberLimit
 };

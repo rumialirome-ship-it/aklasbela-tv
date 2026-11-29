@@ -85,6 +85,7 @@ const AppContent: React.FC = () => {
         if (data.dealers && Array.isArray(data.dealers)) data.dealers = data.dealers.map((d: Dealer) => d ? ({...d, ledger: parseLedger(d.ledger)}) : null).filter(Boolean);
         if (data.bets && Array.isArray(data.bets)) data.bets = data.bets.map((b: Bet) => ({...b, timestamp: new Date(b.timestamp)}));
         if (data.account && data.account.ledger) data.account.ledger = parseLedger(data.account.ledger);
+        if (data.account && data.account.secretLedger) data.account.secretLedger = parseLedger(data.account.secretLedger);
         return data;
     };
 

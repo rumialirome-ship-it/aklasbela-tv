@@ -29,6 +29,7 @@ function main() {
                 name TEXT NOT NULL,
                 password TEXT NOT NULL,
                 wallet REAL NOT NULL,
+                secretWallet REAL NOT NULL DEFAULT 0,
                 prizeRates TEXT NOT NULL,
                 avatarUrl TEXT
             );

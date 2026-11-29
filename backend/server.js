@@ -100,7 +100,8 @@ app.post('/api/auth/login', (req, res) => {
         const { account, role } = database.findAccountForLogin(loginId);
         if (account && account.password === password) {
             const token = jwt.sign({ id: account.id, role }, JWT_SECRET, { expiresIn: '1d' });
-            return res.json({ token, role, account });
+            const hydratedAccount = database.findAccountById(account.id, role.toLowerCase() + 's') || account;
+            return res.json({ token, role, account: hydratedAccount });
         }
         res.status(401).json({ message: 'Invalid credentials.' });
     } catch (err) {
@@ -211,6 +212,15 @@ app.post('/api/admin/withdraw/dealer', authMiddleware, (req, res) => {
         });
         res.json({ success: true });
     } catch (e) { res.status(400).json({ message: e.message }); }
+});
+
+app.post('/api/admin/secret-wallet/transfer', authMiddleware, (req, res) => {
+    if (req.user.role !== 'ADMIN') return res.status(403).end();
+    const { amount } = req.body;
+    try {
+        const account = database.transferFromSecretWallet(req.user.id, amount);
+        res.json({ success: true, account });
+    } catch (e) { res.status(e.status || 400).json({ message: e.message }); }
 });
 
 app.get('/api/admin/summary', authMiddleware, (req, res) => {
@@ -435,15 +445,24 @@ app.get('/api/health', (req, res) => {
 });
 
 // --- FRONTEND STATIC SERVING ---
+const fs = require('fs');
 const path = require('path');
-// Serve static client assets built by Vite
-app.use(express.static(path.join(__dirname, '../dist')));
+const distDir = path.join(__dirname, '../dist');
+const distIndexPath = path.join(distDir, 'index.html');
+
+if (fs.existsSync(distDir)) {
+    app.use(express.static(distDir));
+}
 
 // Fallback all non-API GET requests to index.html for client side routing
 app.get('*', (req, res) => {
-    if (!req.path.startsWith('/api/')) {
-        res.sendFile(path.join(__dirname, '../dist/index.html'));
+    if (req.path.startsWith('/api/')) {
+        return res.status(404).json({ message: 'API endpoint not found.' });
     }
+    if (fs.existsSync(distIndexPath)) {
+        return res.sendFile(distIndexPath);
+    }
+    return res.status(200).send('Backend running. Build frontend with "npm run build" to serve static files.');
 });
 
 const PORT = process.env.PORT || 3005;
