@@ -4,6 +4,7 @@ import { Game } from '../types';
 import { useCountdown } from '../hooks/useCountdown';
 import { Icons, getDynamicLogo } from '../constants';
 import { useAuth } from '../hooks/useAuth';
+import DrawAuditModal from './DrawAuditModal';
 
 const formatTime12h = (time24: string) => {
     const [hours, minutes] = time24.split(':').map(Number);
@@ -15,6 +16,7 @@ const formatTime12h = (time24: string) => {
 const GameDisplayCard: React.FC<{ game: Game; onClick: () => void }> = ({ game, onClick }) => {
     const { status, text: countdownText } = useCountdown(game.drawTime);
     const hasFinalWinner = !!game.winningNumber && !game.winningNumber.endsWith('_');
+    const isPartialAK = !!game.winningNumber && game.winningNumber.endsWith('_');
     const isMarketClosedForDisplay = !game.isMarketOpen;
     const logo = getDynamicLogo(game.name);
 
@@ -39,6 +41,13 @@ const GameDisplayCard: React.FC<{ game: Game; onClick: () => void }> = ({ game, 
                         <>
                             <div className="text-[9px] uppercase tracking-[0.4em] text-emerald-400 font-black mb-1">WINNING NUMBER</div>
                             <div className="text-4xl md:text-5xl font-mono font-black text-white gold-shimmer">
+                                {game.winningNumber}
+                            </div>
+                        </>
+                    ) : isPartialAK ? (
+                        <>
+                            <div className="text-[9px] uppercase tracking-[0.35em] text-purple-400 font-black mb-1">OPEN DIGIT DRAWN</div>
+                            <div className="text-4xl md:text-5xl font-mono font-black text-amber-400">
                                 {game.winningNumber}
                             </div>
                         </>
@@ -77,13 +86,14 @@ const GameDisplayCard: React.FC<{ game: Game; onClick: () => void }> = ({ game, 
     );
 };
 
-const LoginPanel: React.FC<{ onForgotPassword: () => void }> = ({ onForgotPassword }) => {
+const LoginPanel: React.FC = () => {
     const { login } = useAuth();
     const [activeTab, setActiveTab] = useState<'User' | 'Dealer'>('User');
     const [loginId, setLoginId] = useState('');
     const [password, setPassword] = useState('');
     const [isPasswordVisible, setIsPasswordVisible] = useState(false);
     const [error, setError] = useState<string | null>(null);
+    const [showHelpMessage, setShowHelpMessage] = useState(false);
     const [isLoading, setIsLoading] = useState(false);
 
     const handleLoginSubmit = async (e: React.FormEvent) => {
@@ -91,10 +101,11 @@ const LoginPanel: React.FC<{ onForgotPassword: () => void }> = ({ onForgotPasswo
         if (!loginId.trim() || !password.trim()) { setError("Missing credentials."); return; }
         setIsLoading(true);
         setError(null);
+        setShowHelpMessage(false);
         try { 
             await login(loginId, password); 
-        } catch (err) { 
-            setError("Invalid credentials. Please try again."); 
+        } catch (err: any) { 
+            setError(err?.message || "Invalid credentials. Please try again."); 
         } finally {
             setIsLoading(false);
         }
@@ -130,7 +141,7 @@ const LoginPanel: React.FC<{ onForgotPassword: () => void }> = ({ onForgotPasswo
                     <div className="space-y-2">
                         <div className="flex justify-between items-center ml-1">
                             <label className="text-[10px] font-black text-slate-500 uppercase tracking-widest">Security Code</label>
-                            <button type="button" onClick={onForgotPassword} className="text-[10px] font-bold text-amber-500/60 hover:text-amber-400 transition-colors uppercase tracking-widest">Help?</button>
+                            <button type="button" onClick={() => setShowHelpMessage(prev => !prev)} className="text-[10px] font-bold text-amber-500/60 hover:text-amber-400 transition-colors uppercase tracking-widest">Help?</button>
                         </div>
                         <div className="relative">
                             <input 
@@ -145,6 +156,12 @@ const LoginPanel: React.FC<{ onForgotPassword: () => void }> = ({ onForgotPasswo
                             </button>
                         </div>
                     </div>
+
+                    {showHelpMessage && (
+                        <div className="text-[11px] font-bold text-amber-300 bg-amber-500/10 p-4 rounded-xl border border-amber-500/20">
+                            Please contact your administrator or assigned dealer for credential recovery.
+                        </div>
+                    )}
                     
                     {error && <div className="text-[11px] font-bold text-red-400 bg-red-500/10 p-4 rounded-xl border border-red-500/20 animate-shake">{error}</div>}
                     
@@ -162,6 +179,8 @@ const LoginPanel: React.FC<{ onForgotPassword: () => void }> = ({ onForgotPasswo
 };
 
 const LandingPage: React.FC<{ games: Game[] }> = ({ games }) => {
+    const [isAuditModalOpen, setIsAuditModalOpen] = useState(false);
+
     return (
         <div className="min-h-screen flex flex-col">
             <div className="max-w-7xl mx-auto px-4 sm:px-6 w-full flex-grow flex flex-col">
@@ -183,14 +202,23 @@ const LandingPage: React.FC<{ games: Game[] }> = ({ games }) => {
                 </header>
 
                 <section id="games" className="mb-24">
-                    <div className="flex items-center justify-between mb-10">
+                    <div className="flex flex-wrap items-center justify-between gap-4 mb-10">
                         <h2 className="text-xl md:text-2xl font-black text-white uppercase tracking-[0.2em] flex items-center gap-3">
                             <span className="w-8 h-1 bg-amber-500 rounded-full"></span>
                             Live Games
                         </h2>
-                        <div className="hidden sm:flex items-center gap-2 text-[10px] font-bold text-slate-500 uppercase tracking-widest">
-                            <span className="w-2 h-2 rounded-full bg-emerald-500 animate-pulse"></span>
-                            Synchronized Feed
+                        <div className="flex items-center gap-4">
+                            <button
+                                type="button"
+                                onClick={() => setIsAuditModalOpen(true)}
+                                className="px-4 py-2 rounded-xl bg-emerald-500/10 border border-emerald-500/30 hover:border-emerald-400 text-emerald-400 text-[10px] font-black uppercase tracking-widest transition-colors"
+                            >
+                                Draw Audits &amp; Proofs
+                            </button>
+                            <div className="hidden sm:flex items-center gap-2 text-[10px] font-bold text-slate-500 uppercase tracking-widest">
+                                <span className="w-2 h-2 rounded-full bg-emerald-500 animate-pulse"></span>
+                                Synchronized Feed
+                            </div>
                         </div>
                     </div>
                     
@@ -220,7 +248,7 @@ const LandingPage: React.FC<{ games: Game[] }> = ({ games }) => {
                         <h2 className="text-xl font-black text-white uppercase tracking-[0.2em]">Game Portal</h2>
                         <p className="text-xs text-slate-500 mt-2">Enter your credentials to enter the platform.</p>
                     </div>
-                    <LoginPanel onForgotPassword={() => alert("Please contact your administrator for credential recovery.")} />
+                    <LoginPanel />
                 </section>
 
                 <footer className="mt-auto border-t border-white/5 py-12 flex flex-col md:flex-row justify-between items-center gap-6">
@@ -232,12 +260,14 @@ const LandingPage: React.FC<{ games: Game[] }> = ({ games }) => {
                         &copy; {new Date().getFullYear()} Aklasbela-tv. All Rights Reserved.
                     </p>
                     <div className="flex gap-6">
+                        <button type="button" onClick={() => setIsAuditModalOpen(true)} className="text-[10px] font-bold text-emerald-500 uppercase tracking-widest hover:text-emerald-400 cursor-pointer transition-colors">Audit Proofs</button>
                         <div className="text-[10px] font-bold text-slate-700 uppercase tracking-widest hover:text-amber-500 cursor-pointer transition-colors">Support</div>
                         <div className="text-[10px] font-bold text-slate-700 uppercase tracking-widest hover:text-amber-500 cursor-pointer transition-colors">Terms</div>
                         <div className="text-[10px] font-bold text-slate-700 uppercase tracking-widest hover:text-amber-500 cursor-pointer transition-colors">Privacy</div>
                     </div>
                 </footer>
             </div>
+            <DrawAuditModal isOpen={isAuditModalOpen} onClose={() => setIsAuditModalOpen(false)} />
         </div>
     );
 };

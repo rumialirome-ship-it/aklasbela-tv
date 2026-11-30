@@ -51,38 +51,34 @@ if (!dbConnected) {
 }
 
 // --- AUTOMATED MARKET RESET (4:00 PM PKT) ---
-let lastResetDate = null;
-
 function checkMarketReset() {
     try {
-        const now = new Date();
-        // Convert current time to Pakistan Standard Time (PKT)
-        const pktString = now.toLocaleString("en-US", { timeZone: "Asia/Karachi" });
-        const pktDate = new Date(pktString);
-        
-        const pktHour = pktDate.getHours();
-        const pktDateStr = pktDate.toDateString(); // e.g., "Mon May 22 2024"
-
-        // Initialize lastResetDate on first run to today if it's already past 4pm 
-        // to avoid double reset if server restarts at 5pm.
-        if (lastResetDate === null) {
-            lastResetDate = pktDateStr;
-            return;
-        }
-
-        // Market reset window: 4:00 PM PKT
-        if (pktHour >= 16 && lastResetDate !== pktDateStr) {
-            console.log(`[SYSTEM] Scheduled Market Reset initiated at ${pktString} PKT`);
-            database.resetAllGames();
-            lastResetDate = pktDateStr;
+        if (!systemError && database.isSchemaValid()) {
+            database.ensureCurrentMarketCycle();
         }
     } catch (e) {
         console.error('[SYSTEM] Market reset check failed:', e);
     }
 }
 
-// Check frequently to catch the 4:00 PM window
+checkMarketReset();
 setInterval(checkMarketReset, 30000);
+
+// --- AUTOMATED INDEPENDENT DRAW & SETTLEMENT SCHEDULER ---
+let isAutoDrawRunning = false;
+function runAutomatedDrawsSafely() {
+    if (systemError || isAutoDrawRunning) return;
+    isAutoDrawRunning = true;
+    try {
+        database.processAutomatedDraws();
+    } catch (e) {
+        console.error('[AUTO-DRAW] Scheduler error:', e);
+    } finally {
+        isAutoDrawRunning = false;
+    }
+}
+setInterval(runAutomatedDrawsSafely, 5000);
+setTimeout(runAutomatedDrawsSafely, 1500);
 
 // Maintenance Middleware
 app.use((req, res, next) => {
@@ -133,6 +129,24 @@ app.get('/api/games', (req, res) => {
         res.json(allGames);
     } else {
         res.json(allGames.filter(g => g.isVisible !== false));
+    }
+});
+
+app.get('/api/draws/audits', (req, res) => {
+    try {
+        const limit = req.query.limit ? Number(req.query.limit) : 50;
+        res.json(database.getPublicDrawAudits(limit));
+    } catch (e) {
+        res.status(500).json({ message: e.message || 'Failed to fetch draw audits.' });
+    }
+});
+
+app.get('/api/draws/audits/:id/verify', (req, res) => {
+    try {
+        const verification = database.verifyDrawAudit(req.params.id);
+        res.json(verification);
+    } catch (e) {
+        res.status(e.status || 400).json({ message: e.message || 'Verification failed.' });
     }
 });
 
@@ -194,31 +208,57 @@ app.post('/api/admin/topup/dealer', authMiddleware, (req, res) => {
     if (req.user.role !== 'ADMIN') return res.status(403).end();
     const { dealerId, amount } = req.body;
     try {
-        database.runInTransaction(() => {
-            database.addLedgerEntry(dealerId, 'DEALER', 'Admin Top-up', 0, amount);
-            database.addLedgerEntry('Guru', 'ADMIN', `Top-up: ${dealerId}`, amount, 0);
+        database.transferWalletFunds({
+            fromId: req.user.id,
+            fromType: 'ADMIN',
+            toId: dealerId,
+            toType: 'DEALER',
+            amount,
+            fromDesc: `Top-up: ${dealerId}`,
+            toDesc: 'Admin Top-up'
         });
         res.json({ success: true });
-    } catch (e) { res.status(400).json({ message: e.message }); }
+    } catch (e) { res.status(e.status || 400).json({ message: e.message }); }
 });
 
 app.post('/api/admin/withdraw/dealer', authMiddleware, (req, res) => {
     if (req.user.role !== 'ADMIN') return res.status(403).end();
     const { dealerId, amount } = req.body;
     try {
-        database.runInTransaction(() => {
-            database.addLedgerEntry(dealerId, 'DEALER', 'Admin Withdrawal', amount, 0);
-            database.addLedgerEntry('Guru', 'ADMIN', `Withdrawal: ${dealerId}`, 0, amount);
+        database.transferWalletFunds({
+            fromId: dealerId,
+            fromType: 'DEALER',
+            toId: req.user.id,
+            toType: 'ADMIN',
+            amount,
+            fromDesc: 'Admin Withdrawal',
+            toDesc: `Withdrawal: ${dealerId}`
         });
         res.json({ success: true });
-    } catch (e) { res.status(400).json({ message: e.message }); }
+    } catch (e) { res.status(e.status || 400).json({ message: e.message }); }
+});
+
+app.get('/api/admin/second-wallet/report', authMiddleware, (req, res) => {
+    if (req.user.role !== 'ADMIN') return res.status(403).end();
+    try {
+        res.json(database.getSecondWalletReport());
+    } catch (e) { res.status(500).json({ message: e.message }); }
+});
+
+app.post('/api/admin/second-wallet/transfer', authMiddleware, (req, res) => {
+    if (req.user.role !== 'ADMIN') return res.status(403).end();
+    const { amount } = req.body;
+    try {
+        const account = database.transferFromSecondWallet(req.user.id, amount);
+        res.json({ success: true, account });
+    } catch (e) { res.status(e.status || 400).json({ message: e.message }); }
 });
 
 app.post('/api/admin/secret-wallet/transfer', authMiddleware, (req, res) => {
     if (req.user.role !== 'ADMIN') return res.status(403).end();
     const { amount } = req.body;
     try {
-        const account = database.transferFromSecretWallet(req.user.id, amount);
+        const account = database.transferFromSecondWallet(req.user.id, amount);
         res.json({ success: true, account });
     } catch (e) { res.status(e.status || 400).json({ message: e.message }); }
 });
@@ -233,12 +273,36 @@ app.get('/api/admin/number-summary', authMiddleware, (req, res) => {
     res.json(database.getNumberStakeSummary(req.query));
 });
 
+app.post('/api/admin/games/:id/close-market', authMiddleware, (req, res) => {
+    if (req.user.role !== 'ADMIN') return res.status(403).end();
+    try {
+        const game = database.closeMarketManually(req.params.id);
+        res.json(game);
+    } catch (e) { res.status(e.status || 400).json({ message: e.message }); }
+});
+
+app.post('/api/admin/games/:id/reopen-market', authMiddleware, (req, res) => {
+    if (req.user.role !== 'ADMIN') return res.status(403).end();
+    try {
+        const game = database.reopenMarketManually(req.params.id);
+        res.json(game);
+    } catch (e) { res.status(e.status || 400).json({ message: e.message }); }
+});
+
+app.post('/api/admin/games/:id/auto-draw', authMiddleware, (req, res) => {
+    if (req.user.role !== 'ADMIN') return res.status(403).end();
+    try {
+        const result = database.executeAutomatedDrawForGame(req.params.id, req.user.id);
+        res.json(result);
+    } catch (e) { res.status(e.status || 400).json({ message: e.message }); }
+});
+
 app.post('/api/admin/games/:id/declare-winner', authMiddleware, (req, res) => {
     if (req.user.role !== 'ADMIN') return res.status(403).end();
     try {
-        const game = database.declareWinnerForGame(req.params.id, req.body.winningNumber);
-        res.json(game);
-    } catch (e) { res.status(400).json({ message: e.message }); }
+        const result = database.executeAutomatedDrawForGame(req.params.id, req.user.id);
+        res.json(result);
+    } catch (e) { res.status(e.status || 400).json({ message: e.message }); }
 });
 
 app.put('/api/admin/games/:id/update-winner', authMiddleware, (req, res) => {
@@ -246,15 +310,15 @@ app.put('/api/admin/games/:id/update-winner', authMiddleware, (req, res) => {
     try {
         const game = database.updateWinningNumber(req.params.id, req.body.newWinningNumber);
         res.json(game);
-    } catch (e) { res.status(400).json({ message: e.message }); }
+    } catch (e) { res.status(e.status || 403).json({ message: e.message }); }
 });
 
 app.post('/api/admin/games/:id/approve-payouts', authMiddleware, (req, res) => {
     if (req.user.role !== 'ADMIN') return res.status(403).end();
     try {
-        const game = database.approvePayoutsForGame(req.params.id);
+        const game = database.approvePayoutsForGame(req.params.id, req.user.id);
         res.json(game);
-    } catch (e) { res.status(400).json({ message: e.message }); }
+    } catch (e) { res.status(e.status || 400).json({ message: e.message }); }
 });
 
 app.put('/api/admin/games/:id/toggle-visibility', authMiddleware, (req, res) => {
@@ -340,24 +404,38 @@ app.post('/api/dealer/topup/user', authMiddleware, (req, res) => {
     if (req.user.role !== 'DEALER') return res.status(403).end();
     const { userId, amount } = req.body;
     try {
-        database.runInTransaction(() => {
-            database.addLedgerEntry(userId, 'USER', 'Dealer Deposit', 0, amount);
-            database.addLedgerEntry(req.user.id, 'DEALER', `User Deposit: ${userId}`, amount, 0);
+        const user = database.findUserByDealer(userId, req.user.id);
+        if (!user) return res.status(404).json({ message: 'Member account not found under your dealer node.' });
+        database.transferWalletFunds({
+            fromId: req.user.id,
+            fromType: 'DEALER',
+            toId: user.id,
+            toType: 'USER',
+            amount,
+            fromDesc: `User Deposit: ${user.id}`,
+            toDesc: 'Dealer Deposit'
         });
         res.json({ success: true });
-    } catch (e) { res.status(400).json({ message: e.message }); }
+    } catch (e) { res.status(e.status || 400).json({ message: e.message }); }
 });
 
 app.post('/api/dealer/withdraw/user', authMiddleware, (req, res) => {
     if (req.user.role !== 'DEALER') return res.status(403).end();
     const { userId, amount } = req.body;
     try {
-        database.runInTransaction(() => {
-            database.addLedgerEntry(userId, 'USER', 'Dealer Cash-out', amount, 0);
-            database.addLedgerEntry(req.user.id, 'DEALER', `User Payout: ${userId}`, 0, amount);
+        const user = database.findUserByDealer(userId, req.user.id);
+        if (!user) return res.status(404).json({ message: 'Member account not found under your dealer node.' });
+        database.transferWalletFunds({
+            fromId: user.id,
+            fromType: 'USER',
+            toId: req.user.id,
+            toType: 'DEALER',
+            amount,
+            fromDesc: 'Dealer Cash-out',
+            toDesc: `User Payout: ${user.id}`
         });
         res.json({ success: true });
-    } catch (e) { res.status(400).json({ message: e.message }); }
+    } catch (e) { res.status(e.status || 400).json({ message: e.message }); }
 });
 
 app.put('/api/dealer/users/:id/toggle-restriction', authMiddleware, (req, res) => {
@@ -372,7 +450,9 @@ app.post('/api/dealer/bets/bulk', authMiddleware, (req, res) => {
     if (req.user.role !== 'DEALER') return res.status(403).end();
     const { userId, gameId, betGroups } = req.body;
     try {
-        const result = database.placeBulkBets(userId, gameId, betGroups, 'DEALER');
+        const user = database.findUserByDealer(userId, req.user.id);
+        if (!user) return res.status(404).json({ message: 'Member account not found under your dealer node.' });
+        const result = database.placeBulkBets(user.id, gameId, betGroups, 'DEALER');
         res.status(201).json(result);
     } catch (e) { res.status(e.status || 500).json({ message: e.message }); }
 });

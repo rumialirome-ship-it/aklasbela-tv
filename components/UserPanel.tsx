@@ -4,6 +4,7 @@ import { User, Game, SubGameType, LedgerEntry, Bet, PrizeRates } from '../types'
 import { Icons, getDynamicLogo } from '../constants';
 import { useCountdown } from '../hooks/useCountdown';
 import { useAuth } from '../hooks/useAuth';
+import DrawAuditModal from './DrawAuditModal';
 
 const getTodayDateString = () => new Date().toISOString().split('T')[0];
 
@@ -42,10 +43,11 @@ const ActivityTab: React.FC<{ active: boolean; onClick: () => void; label: strin
 const GameCard: React.FC<{ game: Game; onPlay: (game: Game) => void; isRestricted: boolean; }> = ({ game, onPlay, isRestricted }) => {
     const { status, text: countdownText } = useCountdown(game.drawTime);
     const hasFinalWinner = !!game.winningNumber && !game.winningNumber.endsWith('_');
+    const isPartialAK = !!game.winningNumber && game.winningNumber.endsWith('_');
     
-    // STRICT UI CHECK: Game is only playable if market status is OPEN, user not restricted, and no final winner declared.
-    const isMarketOpen = status === 'OPEN';
-    const canPlay = !isRestricted && !hasFinalWinner && isMarketOpen;
+    // STRICT UI CHECK: Game is only playable if market status is OPEN, backend hasn't closed it, user not restricted, and no final winner declared.
+    const isMarketOpen = status === 'OPEN' && game.isMarketOpen !== false;
+    const canPlay = !isRestricted && !hasFinalWinner && !isPartialAK && isMarketOpen;
     
     const logo = getDynamicLogo(game.name);
 
@@ -71,6 +73,11 @@ const GameCard: React.FC<{ game: Game; onPlay: (game: Game) => void; isRestricte
                             <>
                                 <span className="text-[8px] sm:text-[9px] font-black text-emerald-500 uppercase tracking-[0.3em] mb-1">Final Outcome</span>
                                 <span className="text-3xl sm:text-4xl font-black text-white russo gold-shimmer">{game.winningNumber}</span>
+                            </>
+                        ) : isPartialAK ? (
+                            <>
+                                <span className="text-[8px] sm:text-[9px] font-black text-purple-400 uppercase tracking-[0.3em] mb-1">Open Digit Drawn</span>
+                                <span className="text-3xl sm:text-4xl font-black text-amber-400 russo">{game.winningNumber}</span>
                             </>
                         ) : status === 'OPEN' || status === 'SOON' ? (
                             <>
@@ -128,26 +135,21 @@ const BettingModal: React.FC<{
 
     // Track real-time status inside the modal
     const { status } = useCountdown(game?.drawTime || '');
-    const isClosed = status === 'CLOSED' || status === 'LOADING';
+    const isClosed = status === 'CLOSED' || status === 'LOADING' || game?.isMarketOpen === false;
 
-    if (!game) return null;
-
-    const isSingleDigitGame = game.name === 'AK' || game.name === 'AKC';
-
-    const handleNumberInputChange = (e: React.ChangeEvent<HTMLInputElement | HTMLTextAreaElement>) => {
-        const val = e.target.value;
-        if (subGameType === SubGameType.TwoDigit) {
-            const digitsOnly = val.replace(/\D/g, '');
-            const pairs = digitsOnly.match(/.{1,2}/g) || [];
-            setNumbers(pairs.join(', '));
-        } else if (subGameType === SubGameType.OneDigitOpen || subGameType === SubGameType.OneDigitClose) {
-            const digitsOnly = val.replace(/\D/g, '');
-            const singles = digitsOnly.split('');
-            setNumbers(singles.join(', '));
+    useEffect(() => {
+        if (!game) return;
+        if (game.name === 'AK') {
+            setSubGameType(SubGameType.OneDigitOpen);
+        } else if (game.name === 'AKC') {
+            setSubGameType(SubGameType.OneDigitClose);
         } else {
-            setNumbers(val);
+            setSubGameType(SubGameType.TwoDigit);
         }
-    };
+        setNumbers('');
+        setAmount('');
+        setIsProcessing(false);
+    }, [game?.id, game?.name]);
 
     const calculatedNumbers = useMemo(() => {
         const rawList = numbers.split(/[-,.\s\n\r]+/).filter(n => n.trim().length > 0).map(n => n.trim());
@@ -164,10 +166,35 @@ const BettingModal: React.FC<{
         return rawList;
     }, [numbers, subGameType]);
 
-    const totalStake = calculatedNumbers.length * (Number(amount) || 0);
+    if (!game) return null;
+
+    const availableModes = game.name === 'AKC'
+        ? [SubGameType.OneDigitClose]
+        : game.name === 'AK'
+            ? [SubGameType.OneDigitOpen, SubGameType.OneDigitClose]
+            : [SubGameType.TwoDigit, SubGameType.OneDigitOpen, SubGameType.OneDigitClose, SubGameType.Bulk, SubGameType.Combo];
+
+    const handleNumberInputChange = (e: React.ChangeEvent<HTMLInputElement | HTMLTextAreaElement>) => {
+        const val = e.target.value;
+        if (subGameType === SubGameType.TwoDigit) {
+            const digitsOnly = val.replace(/\D/g, '');
+            const pairs = digitsOnly.match(/.{1,2}/g) || [];
+            setNumbers(pairs.join(', '));
+        } else if (subGameType === SubGameType.OneDigitOpen || subGameType === SubGameType.OneDigitClose) {
+            const digitsOnly = val.replace(/\D/g, '');
+            const singles = digitsOnly.split('');
+            setNumbers(singles.join(', '));
+        } else {
+            setNumbers(val);
+        }
+    };
+
+    const numericAmount = Number(amount);
+    const hasValidAmount = Number.isFinite(numericAmount) && numericAmount > 0;
+    const totalStake = calculatedNumbers.length * (hasValidAmount ? numericAmount : 0);
 
     const handleConfirm = async () => {
-        if (!amount || calculatedNumbers.length === 0 || isClosed) return;
+        if (!hasValidAmount || calculatedNumbers.length === 0 || isClosed) return;
         setIsProcessing(true);
         clearApiError();
 
@@ -177,13 +204,13 @@ const BettingModal: React.FC<{
                 betGroups: [{
                     subGameType: (subGameType === SubGameType.Combo || subGameType === SubGameType.Bulk) ? SubGameType.TwoDigit : subGameType,
                     numbers: calculatedNumbers,
-                    amountPerNumber: Number(amount)
+                    amountPerNumber: numericAmount
                 }]
             });
             setNumbers('');
             setAmount('');
         } catch (err) {
-            // Managed by parent
+            // Error is displayed via apiError; keep user inputs intact so they can adjust
         } finally {
             setIsProcessing(false);
         }
@@ -218,10 +245,7 @@ const BettingModal: React.FC<{
                         )}
 
                         <div className={`flex gap-1.5 p-1 bg-slate-950/60 rounded-2xl border border-white/5 overflow-x-auto no-scrollbar ${isClosed ? 'opacity-50 pointer-events-none' : ''}`}>
-                            {(isSingleDigitGame 
-                                ? [SubGameType.OneDigitOpen, SubGameType.OneDigitClose] 
-                                : [SubGameType.TwoDigit, SubGameType.OneDigitOpen, SubGameType.OneDigitClose, SubGameType.Bulk, SubGameType.Combo]
-                            ).map(type => (
+                            {availableModes.map(type => (
                                 <button
                                     key={type}
                                     onClick={() => { setSubGameType(type); setNumbers(''); }}
@@ -256,7 +280,7 @@ const BettingModal: React.FC<{
                         <div className={`space-y-2 ${isClosed ? 'opacity-50 pointer-events-none' : ''}`}>
                             <label className="text-[9px] font-black text-slate-500 uppercase tracking-widest ml-1">Stake Per Selection (PKR)</label>
                             <input 
-                                type="number" value={amount} onChange={e => setAmount(e.target.value === '' ? '' : parseFloat(e.target.value))}
+                                type="number" min="0.01" step="0.01" value={amount} onChange={e => setAmount(e.target.value === '' ? '' : parseFloat(e.target.value))}
                                 className="w-full bg-slate-950/80 p-4 rounded-2xl border border-white/10 focus:ring-2 focus:ring-amber-500/50 focus:outline-none text-white font-mono placeholder-slate-800"
                                 placeholder="Stake amount..."
                                 disabled={isClosed}
@@ -286,7 +310,7 @@ const BettingModal: React.FC<{
                             </div>
                             <button
                                 onClick={handleConfirm}
-                                disabled={isProcessing || !amount || calculatedNumbers.length === 0 || isClosed}
+                                disabled={isProcessing || !hasValidAmount || calculatedNumbers.length === 0 || isClosed}
                                 className="bg-amber-500 hover:bg-amber-400 disabled:bg-slate-800 disabled:text-slate-600 text-slate-950 font-black px-8 py-3 rounded-xl transition-all uppercase tracking-widest text-[11px] shadow-lg shadow-amber-500/10"
                             >
                                 {isProcessing ? 'SUBMITTING...' : isClosed ? 'MARKET CLOSED' : 'CONFIRM TICKET'}
@@ -424,6 +448,7 @@ const ActivityCenter: React.FC<{ bets: Bet[]; games: Game[]; user: User }> = ({ 
 const UserPanel: React.FC<any> = ({ user, games, bets, placeBet }) => {
     const [selectedGame, setSelectedGame] = useState<Game | null>(null);
     const [apiError, setApiError] = useState<string | null>(null);
+    const [isAuditModalOpen, setIsAuditModalOpen] = useState(false);
 
     const handlePlaceBet = async (details: any) => {
         try {
@@ -432,6 +457,7 @@ const UserPanel: React.FC<any> = ({ user, games, bets, placeBet }) => {
             setApiError(null);
         } catch (err: any) {
             setApiError(err.message || "Entry submission failed.");
+            throw err;
         }
     };
 
@@ -461,9 +487,18 @@ const UserPanel: React.FC<any> = ({ user, games, bets, placeBet }) => {
             </div>
 
             <div className="mb-10">
-                <div className="flex items-center gap-3 mb-6 sm:mb-8">
-                    <div className="w-8 sm:w-10 h-1 bg-amber-500 rounded-full"></div>
-                    <h2 className="text-[10px] sm:text-xs font-black text-slate-500 uppercase tracking-[0.4em]">Available Markets</h2>
+                <div className="flex flex-wrap items-center justify-between gap-4 mb-6 sm:mb-8">
+                    <div className="flex items-center gap-3">
+                        <div className="w-8 sm:w-10 h-1 bg-amber-500 rounded-full"></div>
+                        <h2 className="text-[10px] sm:text-xs font-black text-slate-500 uppercase tracking-[0.4em]">Available Markets</h2>
+                    </div>
+                    <button
+                        type="button"
+                        onClick={() => setIsAuditModalOpen(true)}
+                        className="px-4 py-2 rounded-xl bg-emerald-500/10 border border-emerald-500/30 hover:border-emerald-400 text-emerald-400 text-[10px] font-black uppercase tracking-widest transition-colors"
+                    >
+                        Draw Audits &amp; Proofs
+                    </button>
                 </div>
                 <div className="grid grid-cols-1 xs:grid-cols-2 lg:grid-cols-3 xl:grid-cols-4 gap-4 sm:gap-6 md:gap-8">
                     {games.map(g => <GameCard key={g.id} game={g} onPlay={(game) => { setApiError(null); setSelectedGame(game); }} isRestricted={(user && user.isRestricted) || false} />)}
@@ -482,6 +517,8 @@ const UserPanel: React.FC<any> = ({ user, games, bets, placeBet }) => {
                     clearApiError={() => setApiError(null)} 
                 />
             )}
+
+            <DrawAuditModal isOpen={isAuditModalOpen} onClose={() => setIsAuditModalOpen(false)} />
         </div>
     );
 };

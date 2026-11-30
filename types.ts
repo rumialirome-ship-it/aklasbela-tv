@@ -20,6 +20,123 @@ export interface LedgerEntry {
   balance: number;
 }
 
+export type SecondWalletTxType =
+  | 'COLLECTION'
+  | 'COMMISSION'
+  | 'WINNER_PAYOUT'
+  | 'UNCLAIMED_RETENTION'
+  | 'TRANSFER_TO_MAIN';
+
+export interface SecondWalletTransaction {
+  id: string;
+  adminId: string;
+  gameId?: string | null;
+  gameName?: string | null;
+  userId?: string | null;
+  userName?: string | null;
+  betId?: string | null;
+  settlementId?: string | null;
+  txType: SecondWalletTxType;
+  description: string;
+  grossAmount: number;
+  debit: number;
+  credit: number;
+  balance: number;
+  timestamp: string | Date;
+}
+
+export interface GameSettlement {
+  id: string;
+  gameId: string;
+  gameName: string;
+  drawTime?: string;
+  cycleKey: string;
+  winningNumber: string;
+  totalCollection: number;
+  commissionRate: number;
+  commissionAmount: number;
+  winnerPoolAmount: number;
+  totalPaidOut: number;
+  unclaimedRetained: number;
+  winnersCount: number;
+  status: string;
+  verifiedBy?: string;
+  settledAt: string;
+}
+
+export interface PayoutRecord {
+  id: string;
+  settlementId: string;
+  gameId: string;
+  gameName: string;
+  cycleKey: string;
+  betId: string;
+  userId: string;
+  userName?: string;
+  subGameType: string;
+  matchedNumbers: string[];
+  winningStake: number;
+  payoutAmount: number;
+  winningNumber: string;
+  settledAt: string;
+}
+
+export interface ActiveGameCollectionRow {
+  gameId: string;
+  gameName: string;
+  drawTime: string;
+  isMarketOpen: boolean;
+  isManuallyClosed: boolean;
+  winningNumber?: string | null;
+  payoutsApproved: boolean;
+  betsCount: number;
+  totalCollection: number;
+  projectedCommission: number;
+  projectedWinnerPool: number;
+}
+
+export interface DrawAudit {
+  id: string;
+  gameId: string;
+  gameName: string;
+  cycleKey: string;
+  drawStage: 'OPEN_DIGIT' | 'FINAL';
+  winningNumber: string;
+  generationMode: string;
+  drawSeed: string;
+  betsDigest: string;
+  proofHash: string;
+  participatingBetsCount: number;
+  totalCollection: number;
+  commissionAmount: number;
+  winnerPoolAmount: number;
+  totalPaidOut: number;
+  unclaimedRetained: number;
+  winnersCount: number;
+  settlementId?: string | null;
+  generatedAt: string;
+}
+
+export interface SecondWalletReport {
+  secondWalletBalance: number;
+  mainWalletBalance: number;
+  reservedUnsettledPool: number;
+  transferableBalance: number;
+  totals: {
+    totalCollected: number;
+    totalCommission: number;
+    totalPaidOut: number;
+    totalUnclaimedRetained: number;
+    settledGamesCount: number;
+    payoutRecordsCount: number;
+  };
+  activeGameCollections: ActiveGameCollectionRow[];
+  settlements: GameSettlement[];
+  payoutRecords: PayoutRecord[];
+  transactions: SecondWalletTransaction[];
+  drawAudits?: DrawAudit[];
+}
+
 export interface BaseAccount {
   id: string;
   name: string;
@@ -54,7 +171,10 @@ export interface Admin {
   name: string;
   password: string;
   wallet: number;
+  secondWallet?: number;
   secretWallet?: number;
+  reservedUnsettledPool?: number;
+  transferableSecondWallet?: number;
   prizeRates: PrizeRates;
   avatarUrl?: string;
   ledger: LedgerEntry[];
@@ -63,15 +183,17 @@ export interface Admin {
 
 export interface Game {
   id: string;
-  name:string;
+  name: string;
   logo: string;
   drawTime: string;
   winningNumber?: string;
   payoutsApproved?: boolean;
   isMarketOpen?: boolean;
+  isManuallyClosed?: boolean;
   isVisible?: boolean;
   totalPool?: number;
   winnerPool?: number;
+  commissionPool?: number;
 }
 
 export enum SubGameType {

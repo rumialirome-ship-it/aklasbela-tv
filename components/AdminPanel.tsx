@@ -1,8 +1,12 @@
 
 import React, { useState, useMemo, useEffect } from 'react';
-import { Dealer, User, Game, PrizeRates, LedgerEntry, Bet, Admin, SubGameType, Role, NumberLimit } from '../types';
+import {
+    Dealer, User, Game, LedgerEntry, Bet, SubGameType, NumberLimit,
+    SecondWalletReport, SecondWalletTransaction, GameSettlement, PayoutRecord, DrawAudit
+} from '../types';
 import { Icons, getDynamicLogo } from '../constants';
 import { useAuth } from '../hooks/useAuth';
+import { verifyDrawAuditProof } from './DrawAuditModal';
 
 // --- HELPERS ---
 const formatTime12h = (time24: string) => {
@@ -39,83 +43,19 @@ const Modal: React.FC<{ isOpen: boolean; onClose: () => void; title: string; chi
     );
 };
 
-// --- PRE-DECLARATION ANALYZER COMPONENT ---
-
-const PotentialWinners: React.FC<{ gameId: string; gameName?: string; winningNum: string; bets: Bet[]; users: User[] }> = ({ gameId, gameName, winningNum, bets, users }) => {
-    if (!winningNum || winningNum.length === 0) return null;
-
-    const gameBets = bets.filter(b => b.gameId === gameId);
-    const totalPool = gameBets.reduce((s, b) => s + b.totalAmount, 0);
-    const commission = Math.round(totalPool * 0.10 * 100) / 100;
-    const winnerPool = Math.round((totalPool - commission) * 100) / 100;
-
-    let totalWinningStake = 0;
-    const matchingBets = gameBets
-        .map(bet => {
-            const user = users.find(u => u.id === bet.userId);
-            if (!user) return null;
-
-            let winsCount = 0;
-            bet.numbers.forEach(n => {
-                if (bet.subGameType === SubGameType.OneDigitOpen && winningNum.length >= 1 && n === winningNum[0]) winsCount++;
-                if (bet.subGameType === SubGameType.OneDigitClose) {
-                    if (gameName === 'AKC' && n === winningNum) winsCount++;
-                    else if (winningNum.length === 2 && n === winningNum[1]) winsCount++;
-                }
-                if (bet.subGameType === SubGameType.TwoDigit && winningNum.length === 2 && n === winningNum) winsCount++;
-            });
-
-            if (winsCount === 0) return null;
-            const betWinningStake = winsCount * bet.amountPerNumber;
-            totalWinningStake += betWinningStake;
-            return { name: user.name, betWinningStake };
-        })
-        .filter(Boolean) as { name: string; betWinningStake: number }[];
-
-    if (matchingBets.length === 0) return (
-        <div className="mt-4 p-3 bg-amber-500/10 border border-amber-500/20 rounded-xl space-y-1">
-            <p className="text-[9px] font-black text-amber-400 uppercase tracking-widest text-center">No Winners — Saved to Secret Wallet</p>
-            <p className="text-[9px] font-mono text-slate-300 text-center">90% Vault: PKR {winnerPool.toLocaleString()} | 10% Comm: PKR {commission.toLocaleString()}</p>
-        </div>
-    );
-
-    const potential = matchingBets.map(m => ({
-        name: m.name,
-        amount: totalWinningStake > 0 ? Math.round(((m.betWinningStake / totalWinningStake) * winnerPool) * 100) / 100 : 0
-    }));
-
-    return (
-        <div className="mt-4 space-y-2 bg-red-500/5 border border-red-500/20 rounded-2xl p-4">
-            <div className="flex justify-between items-center mb-1">
-                <p className="text-[9px] font-black text-red-500 uppercase tracking-widest">90% Winner Pool</p>
-                <p className="text-xs font-black text-white font-mono">PKR {winnerPool.toLocaleString()}</p>
-            </div>
-            <p className="text-[9px] font-mono text-slate-400 mb-2">Total Pool: PKR {totalPool.toLocaleString()} | 10% Comm: PKR {commission.toLocaleString()}</p>
-            <div className="max-h-24 overflow-y-auto space-y-1 no-scrollbar">
-                {potential.map((w, i) => (
-                    <div key={i} className="flex justify-between text-[9px] font-bold uppercase tracking-tighter">
-                        <span className="text-slate-400">{w.name}</span>
-                        <span className="text-red-400">PKR {w.amount.toLocaleString()}</span>
-                    </div>
-                ))}
-            </div>
-        </div>
-    );
-};
-
 // --- MAIN ANALYTICAL INTERFACE ---
 
 const AdminPanel: React.FC<any> = ({ 
     admin, dealers, onSaveDealer, users, games, bets, 
-    declareWinner, updateWinner, approvePayouts, toggleGameVisibility,
+    runAutoDraw, closeMarket, reopenMarket, approvePayouts, toggleGameVisibility,
     topUpDealerWallet, withdrawFromDealerWallet,
     onRefreshData 
 }) => {
     const [activeTab, setActiveTab] = useState('dashboard');
     const [summary, setSummary] = useState<any>(null);
+    const [secondWalletReport, setSecondWalletReport] = useState<SecondWalletReport | null>(null);
     const [stakeSummary, setStakeSummary] = useState<any>(null);
     const [limits, setLimits] = useState<NumberLimit[]>([]);
-    const [winningNumbers, setWinningNumbers] = useState<{[key: string]: string}>({});
     const [isDealerModalOpen, setIsDealerModalOpen] = useState(false);
     const [isUserModalOpen, setIsUserModalOpen] = useState(false);
     const [isLimitModalOpen, setIsLimitModalOpen] = useState(false);
@@ -125,11 +65,23 @@ const AdminPanel: React.FC<any> = ({
     const [selectedUser, setSelectedUser] = useState<User | undefined>(undefined);
     const [selectedGameForConfig, setSelectedGameForConfig] = useState<Game | undefined>(undefined);
     const [viewingLedger, setViewingLedger] = useState<any>(null);
-    const [showSecretBalance, setShowSecretBalance] = useState(false);
-    const [isSecretLedgerOpen, setIsSecretLedgerOpen] = useState(false);
+
+    // Second Wallet UI states
+    const [showSecondBalance, setShowSecondBalance] = useState(true);
+    const [isSecondLedgerOpen, setIsSecondLedgerOpen] = useState(false);
     const [transferAmount, setTransferAmount] = useState('');
     const [transferStatus, setTransferStatus] = useState<{ type: 'success' | 'error'; message: string } | null>(null);
     const [isTransferring, setIsTransferring] = useState(false);
+    const [secondReportSubTab, setSecondReportSubTab] = useState<'collections' | 'commissions' | 'payouts' | 'transactions' | 'audits'>('collections');
+    const [txTypeFilter, setTxTypeFilter] = useState<string>('ALL');
+    const [reportGameFilter, setReportGameFilter] = useState<string>('ALL');
+
+    // Automated draw & audit verification states
+    const [marketNotice, setMarketNotice] = useState<{ type: 'success' | 'error'; message: string } | null>(null);
+    const [runningAutoDrawId, setRunningAutoDrawId] = useState<string | null>(null);
+    const [auditVerificationMap, setAuditVerificationMap] = useState<Record<string, { verified: boolean; computedHash: string; source: 'browser' | 'server' }>>({});
+    const [verifyingAuditId, setVerifyingAuditId] = useState<string | null>(null);
+
     const { fetchWithAuth } = useAuth();
 
     // Bet Search State
@@ -138,10 +90,11 @@ const AdminPanel: React.FC<any> = ({
 
     const refreshAnalyticalData = async () => {
         try {
-            const [sumRes, stakeRes, dataRes] = await Promise.all([
+            const [sumRes, stakeRes, dataRes, swRes] = await Promise.all([
                 fetchWithAuth('/api/admin/summary'),
                 fetchWithAuth('/api/admin/number-summary'),
-                fetchWithAuth('/api/admin/data')
+                fetchWithAuth('/api/admin/data'),
+                fetchWithAuth('/api/admin/second-wallet/report')
             ]);
             if (sumRes.ok) setSummary(await sumRes.json());
             if (stakeRes.ok) setStakeSummary(await stakeRes.json());
@@ -149,27 +102,84 @@ const AdminPanel: React.FC<any> = ({
                 const data = await dataRes.json();
                 setLimits(data.limits || []);
             }
+            if (swRes.ok) setSecondWalletReport(await swRes.json());
             if (onRefreshData) onRefreshData();
         } catch (e) {}
     };
 
     useEffect(() => {
         refreshAnalyticalData();
-        const interval = setInterval(refreshAnalyticalData, 10000);
+        const interval = setInterval(refreshAnalyticalData, 8000);
         return () => clearInterval(interval);
     }, [fetchWithAuth]);
 
-    const handleDeclareWinner = (gameId: string, gameName: string) => {
-        const num = winningNumbers[gameId];
-        if (!num) return;
-        declareWinner(gameId, num);
-        setWinningNumbers(prev => ({...prev, [gameId]: ''}));
+    const handleRunAutoDraw = async (game: Game) => {
+        if (!runAutoDraw) return;
+        setRunningAutoDrawId(game.id);
+        setMarketNotice(null);
+        try {
+            const result = await runAutoDraw(game.id);
+            const s = result?.settlement;
+            const audit = result?.audit;
+            if (s) {
+                setMarketNotice({
+                    type: 'success',
+                    message: `${game.name} auto-drawn (#${s.winningNumber}) via CSPRNG | Collected PKR ${Number(s.totalCollection).toLocaleString()} | 10% Comm PKR ${Number(s.commissionAmount).toLocaleString()} | 90% Paid PKR ${Number(s.totalPaidOut).toLocaleString()} to ${s.winnersCount} winner(s). Proof: ${audit?.proofHash?.slice(0, 12) || 'LOCKED'}...`
+                });
+            } else {
+                setMarketNotice({
+                    type: 'success',
+                    message: `${game.name} open digit auto-drawn via CSPRNG (#${result?.game?.winningNumber?.replace('_', '')}). Final settlement triggers automatically once AKC closes.`
+                });
+            }
+            await refreshAnalyticalData();
+        } catch (err: any) {
+            setMarketNotice({ type: 'error', message: err.message || 'Automated draw failed.' });
+        } finally {
+            setRunningAutoDrawId(null);
+        }
+    };
+
+    const handleVerifyAudit = async (audit: DrawAudit) => {
+        setVerifyingAuditId(audit.id);
+        try {
+            const result = await verifyDrawAuditProof(audit);
+            setAuditVerificationMap(prev => ({ ...prev, [audit.id]: result }));
+        } catch (err: any) {
+            setMarketNotice({ type: 'error', message: err.message || 'Audit verification failed.' });
+        } finally {
+            setVerifyingAuditId(null);
+        }
+    };
+
+    const handleCloseMarket = async (game: Game) => {
+        if (!closeMarket) return;
+        setMarketNotice(null);
+        try {
+            await closeMarket(game.id);
+            setMarketNotice({ type: 'success', message: `${game.name} closed for betting. Ready for result verification.` });
+            await refreshAnalyticalData();
+        } catch (err: any) {
+            setMarketNotice({ type: 'error', message: err.message || 'Could not close market.' });
+        }
+    };
+
+    const handleReopenMarket = async (game: Game) => {
+        if (!reopenMarket) return;
+        setMarketNotice(null);
+        try {
+            await reopenMarket(game.id);
+            setMarketNotice({ type: 'success', message: `${game.name} reopened for the current cycle.` });
+            await refreshAnalyticalData();
+        } catch (err: any) {
+            setMarketNotice({ type: 'error', message: err.message || 'Could not reopen market.' });
+        }
     };
 
     const handleToggleVisibility = async (gameId: string) => {
         if (toggleGameVisibility) {
             await toggleGameVisibility(gameId);
-            refreshAnalyticalData(); // Re-fetch all data to sync local games state
+            refreshAnalyticalData();
         }
     };
 
@@ -188,7 +198,7 @@ const AdminPanel: React.FC<any> = ({
         } catch (e) {}
     };
 
-    const handleSecretTransfer = async (e: React.FormEvent) => {
+    const handleSecondWalletTransfer = async (e: React.FormEvent) => {
         e.preventDefault();
         const amt = parseFloat(transferAmount);
         if (!amt || isNaN(amt) || amt <= 0) {
@@ -198,12 +208,12 @@ const AdminPanel: React.FC<any> = ({
         setIsTransferring(true);
         setTransferStatus(null);
         try {
-            await fetchWithAuth('/api/admin/secret-wallet/transfer', {
+            await fetchWithAuth('/api/admin/second-wallet/transfer', {
                 method: 'POST',
                 body: JSON.stringify({ amount: amt })
             });
             setTransferAmount('');
-            setTransferStatus({ type: 'success', message: `Transferred PKR ${amt.toLocaleString()} to Main Wallet.` });
+            setTransferStatus({ type: 'success', message: `Transferred PKR ${amt.toLocaleString()} from Second Wallet to Main Admin Wallet.` });
             await refreshAnalyticalData();
         } catch (err: any) {
             setTransferStatus({ type: 'error', message: err.message || 'Transfer failed.' });
@@ -215,9 +225,9 @@ const AdminPanel: React.FC<any> = ({
     const filteredBets = useMemo(() => {
         if (!bets) return [];
         return [...bets].reverse().filter(b => {
-            const user = users.find(u => u.id === b.userId);
-            const dealer = dealers.find(d => d.id === b.dealerId);
-            const game = games.find(g => g.id === b.gameId);
+            const user = users.find((u: User) => u.id === b.userId);
+            const dealer = dealers.find((d: Dealer) => d.id === b.dealerId);
+            const game = games.find((g: Game) => g.id === b.gameId);
             const search = betSearch.toLowerCase();
             const matchesSearch = 
                 !search || 
@@ -225,14 +235,39 @@ const AdminPanel: React.FC<any> = ({
                 dealer?.name.toLowerCase().includes(search) || 
                 game?.name.toLowerCase().includes(search) || 
                 b.userId.toLowerCase().includes(search) ||
-                b.numbers.some(n => n.includes(search));
-            const matchesDate = !betDateFilter || b.timestamp.includes(betDateFilter);
+                b.numbers.some((n: string) => n.includes(search));
+            const matchesDate = !betDateFilter || new Date(b.timestamp).toISOString().includes(betDateFilter);
             return matchesSearch && matchesDate;
         });
     }, [bets, users, dealers, games, betSearch, betDateFilter]);
 
+    const filteredSecondTransactions = useMemo(() => {
+        const list = secondWalletReport?.transactions || [];
+        return list.filter((tx: SecondWalletTransaction) => {
+            const matchType = txTypeFilter === 'ALL' || tx.txType === txTypeFilter;
+            const matchGame = reportGameFilter === 'ALL' || tx.gameName === reportGameFilter;
+            return matchType && matchGame;
+        });
+    }, [secondWalletReport, txTypeFilter, reportGameFilter]);
+
+    const filteredSettlements = useMemo(() => {
+        const list = secondWalletReport?.settlements || [];
+        return list.filter((s: GameSettlement) => reportGameFilter === 'ALL' || s.gameName === reportGameFilter);
+    }, [secondWalletReport, reportGameFilter]);
+
+    const filteredPayoutRecords = useMemo(() => {
+        const list = secondWalletReport?.payoutRecords || [];
+        return list.filter((p: PayoutRecord) => reportGameFilter === 'ALL' || p.gameName === reportGameFilter);
+    }, [secondWalletReport, reportGameFilter]);
+
+    const filteredDrawAudits = useMemo(() => {
+        const list = secondWalletReport?.drawAudits || [];
+        return list.filter((a: DrawAudit) => reportGameFilter === 'ALL' || a.gameName === reportGameFilter);
+    }, [secondWalletReport, reportGameFilter]);
+
     const tabs = [
         { id: 'dashboard', label: 'Financials', icon: Icons.chartBar },
+        { id: 'secondWallet', label: '2nd Wallet', icon: Icons.wallet },
         { id: 'live', label: 'Bet Search', icon: Icons.search },
         { id: 'stakes', label: 'Number Summary', icon: Icons.clipboardList },
         { id: 'limits', label: 'Limits', icon: Icons.eyeOff },
@@ -241,9 +276,13 @@ const AdminPanel: React.FC<any> = ({
         { id: 'users', label: 'Users', icon: Icons.user },
     ];
 
+    const secondWalletBalance = secondWalletReport?.secondWalletBalance ?? admin?.secondWallet ?? summary?.totals?.secondWallet ?? 0;
+    const reservedUnsettledPool = secondWalletReport?.reservedUnsettledPool ?? admin?.reservedUnsettledPool ?? summary?.totals?.reservedUnsettledPool ?? 0;
+    const transferableBalance = secondWalletReport?.transferableBalance ?? admin?.transferableSecondWallet ?? summary?.totals?.transferableBalance ?? 0;
+
     return (
         <div className="p-4 sm:p-8 max-w-7xl mx-auto min-h-screen">
-            <div className="flex flex-col lg:flex-row justify-between items-start lg:items-center mb-12 gap-6">
+            <div className="flex flex-col lg:flex-row justify-between items-start lg:items-center mb-10 gap-6">
                 <div>
                     <h2 className="text-3xl sm:text-5xl font-black text-red-500 uppercase russo tracking-tighter">ADMIN <span className="text-white">NEXUS</span></h2>
                     <p className="text-slate-500 text-[10px] font-bold uppercase tracking-[0.4em] mt-2">Central Command Terminal</p>
@@ -253,7 +292,7 @@ const AdminPanel: React.FC<any> = ({
                         <button 
                             key={tab.id} 
                             onClick={() => setActiveTab(tab.id)} 
-                            className={`shrink-0 flex items-center gap-2 py-3 px-6 text-[10px] font-black uppercase tracking-widest rounded-xl transition-all ${activeTab === tab.id ? 'bg-red-600 text-white shadow-xl shadow-red-900/20' : 'text-slate-500 hover:text-white hover:bg-white/5'}`}
+                            className={`shrink-0 flex items-center gap-2 py-3 px-5 text-[10px] font-black uppercase tracking-widest rounded-xl transition-all ${activeTab === tab.id ? 'bg-red-600 text-white shadow-xl shadow-red-900/20' : 'text-slate-500 hover:text-white hover:bg-white/5'}`}
                         >
                             {tab.icon} <span>{tab.label}</span>
                         </button>
@@ -264,46 +303,48 @@ const AdminPanel: React.FC<any> = ({
             {activeTab === 'dashboard' && summary && (
                 <div className="animate-fade-in space-y-8">
                     <div className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-4 gap-6">
-                        <StatCard title="Total Stake" value={`PKR ${summary.totals.totalStake.toLocaleString()}`} color="text-white" icon={Icons.chartBar} />
+                        <StatCard title="Total Collection" value={`PKR ${summary.totals.totalStake.toLocaleString()}`} color="text-white" icon={Icons.chartBar} />
                         <StatCard title="Winner Payouts (90%)" value={`PKR ${summary.totals.totalPayouts.toLocaleString()}`} color="text-emerald-500" icon={Icons.checkCircle} />
                         <StatCard title="Commission (10%)" value={`PKR ${summary.totals.totalCommissions.toLocaleString()}`} color="text-amber-500" icon={Icons.userGroup} />
-                        <StatCard title="Net Profit" value={`PKR ${summary.totals.netProfit.toLocaleString()}`} color="text-red-500" icon={Icons.wallet} />
+                        <StatCard title="Net Retained" value={`PKR ${summary.totals.netProfit.toLocaleString()}`} color="text-red-500" icon={Icons.wallet} />
                     </div>
 
-                    {/* ADMIN SECRET WALLET VAULT */}
+                    {/* SECOND WALLET: GAME COLLECTION & COMMISSION WALLET */}
                     <div className="bg-gradient-to-br from-slate-900/90 via-slate-900/70 to-amber-950/20 rounded-[2.5rem] border border-amber-500/20 p-6 sm:p-8 shadow-2xl">
                         <div className="flex flex-col lg:flex-row lg:items-center justify-between gap-6">
                             <div className="space-y-2">
-                                <div className="flex items-center gap-3">
+                                <div className="flex flex-wrap items-center gap-3">
                                     <span className="px-3 py-1 rounded-full bg-amber-500/10 border border-amber-500/20 text-amber-400 text-[9px] font-black uppercase tracking-widest">
-                                        Admin Only Vault
+                                        Second Wallet
                                     </span>
                                     <span className="text-[10px] font-bold text-slate-400 uppercase tracking-widest">
-                                        Unclaimed 90% Pools (No Winners)
+                                        Game Collection &amp; 10% Commission Wallet
                                     </span>
                                 </div>
                                 <div className="flex items-center gap-4">
                                     <p className="text-3xl sm:text-4xl font-black russo text-amber-400 tracking-tighter">
-                                        {showSecretBalance
-                                            ? `PKR ${(admin?.secretWallet ?? summary.totals.secretWallet ?? 0).toLocaleString(undefined, { minimumFractionDigits: 2, maximumFractionDigits: 2 })}`
+                                        {showSecondBalance
+                                            ? `PKR ${secondWalletBalance.toLocaleString(undefined, { minimumFractionDigits: 2, maximumFractionDigits: 2 })}`
                                             : 'PKR ••••••'}
                                     </p>
                                     <button
                                         type="button"
-                                        onClick={() => setShowSecretBalance(prev => !prev)}
+                                        onClick={() => setShowSecondBalance(prev => !prev)}
                                         className="p-2.5 rounded-xl bg-slate-950/70 border border-white/10 text-slate-400 hover:text-amber-400 transition-colors"
-                                        title={showSecretBalance ? 'Hide Secret Balance' : 'Reveal Secret Balance'}
+                                        title={showSecondBalance ? 'Hide Balance' : 'Show Balance'}
                                     >
-                                        {showSecretBalance ? Icons.eyeOff : Icons.eye}
+                                        {showSecondBalance ? Icons.eyeOff : Icons.eye}
                                     </button>
                                 </div>
-                                <p className="text-[10px] font-mono text-slate-400">
-                                    Main Admin Wallet (10% Commission): <span className="text-white font-bold">PKR {(admin?.wallet ?? 0).toLocaleString(undefined, { minimumFractionDigits: 2, maximumFractionDigits: 2 })}</span>
-                                </p>
+                                <div className="flex flex-wrap gap-x-6 gap-y-1 text-[10px] font-mono text-slate-400">
+                                    <span>Reserved (Open/Unsettled): <strong className="text-sky-400">PKR {reservedUnsettledPool.toLocaleString(undefined, { minimumFractionDigits: 2, maximumFractionDigits: 2 })}</strong></span>
+                                    <span>Settled Transferable: <strong className="text-emerald-400">PKR {transferableBalance.toLocaleString(undefined, { minimumFractionDigits: 2, maximumFractionDigits: 2 })}</strong></span>
+                                    <span>Main Admin Wallet: <strong className="text-white">PKR {(admin?.wallet ?? 0).toLocaleString(undefined, { minimumFractionDigits: 2, maximumFractionDigits: 2 })}</strong></span>
+                                </div>
                             </div>
 
                             <div className="flex flex-col sm:flex-row items-stretch sm:items-center gap-3">
-                                <form onSubmit={handleSecretTransfer} className="flex items-center gap-2">
+                                <form onSubmit={handleSecondWalletTransfer} className="flex items-center gap-2">
                                     <input
                                         type="number"
                                         step="0.01"
@@ -311,29 +352,29 @@ const AdminPanel: React.FC<any> = ({
                                         placeholder="Transfer PKR..."
                                         value={transferAmount}
                                         onChange={e => setTransferAmount(e.target.value)}
-                                        className="w-40 bg-slate-950/80 border border-white/10 rounded-xl px-4 py-3 text-xs text-white font-mono focus:outline-none focus:border-amber-500/50"
+                                        className="w-36 bg-slate-950/80 border border-white/10 rounded-xl px-4 py-3 text-xs text-white font-mono focus:outline-none focus:border-amber-500/50"
                                     />
                                     <button
                                         type="button"
-                                        onClick={() => setTransferAmount(String(admin?.secretWallet ?? summary.totals.secretWallet ?? 0))}
+                                        onClick={() => setTransferAmount(String(transferableBalance))}
                                         className="px-3 py-3 rounded-xl bg-slate-800 hover:bg-slate-700 text-slate-300 text-[10px] font-black uppercase tracking-widest transition-colors"
                                     >
                                         Max
                                     </button>
                                     <button
                                         type="submit"
-                                        disabled={isTransferring}
-                                        className="px-5 py-3 rounded-xl bg-amber-500 hover:bg-amber-400 disabled:opacity-50 text-slate-950 text-[10px] font-black uppercase tracking-widest transition-all"
+                                        disabled={isTransferring || transferableBalance <= 0}
+                                        className="px-5 py-3 rounded-xl bg-amber-500 hover:bg-amber-400 disabled:opacity-40 text-slate-950 text-[10px] font-black uppercase tracking-widest transition-all"
                                     >
                                         {isTransferring ? 'Moving...' : 'To Main Wallet'}
                                     </button>
                                 </form>
                                 <button
                                     type="button"
-                                    onClick={() => setIsSecretLedgerOpen(true)}
+                                    onClick={() => setActiveTab('secondWallet')}
                                     className="px-5 py-3 rounded-xl bg-slate-950/80 border border-amber-500/30 hover:border-amber-400 text-amber-400 text-[10px] font-black uppercase tracking-widest transition-all"
                                 >
-                                    Secret Ledger
+                                    Reports &amp; Ledger
                                 </button>
                             </div>
                         </div>
@@ -346,7 +387,7 @@ const AdminPanel: React.FC<any> = ({
 
                     <div className="bg-slate-900/40 rounded-[2.5rem] border border-white/5 overflow-hidden">
                         <div className="p-8 border-b border-white/5">
-                            <h3 className="text-sm font-black text-slate-400 uppercase tracking-widest">Global Market Performance</h3>
+                            <h3 className="text-sm font-black text-slate-400 uppercase tracking-widest">Global Market Performance (Current Cycle)</h3>
                         </div>
                         <div className="overflow-x-auto no-scrollbar">
                             <table className="w-full text-left">
@@ -354,11 +395,11 @@ const AdminPanel: React.FC<any> = ({
                                     <tr>
                                         <th className="p-5 text-[9px] font-black text-slate-500 uppercase tracking-widest">Market</th>
                                         <th className="p-5 text-[9px] font-black text-slate-500 uppercase tracking-widest">Result</th>
-                                        <th className="p-5 text-[9px] font-black text-slate-500 uppercase tracking-widest text-right">Stake</th>
+                                        <th className="p-5 text-[9px] font-black text-slate-500 uppercase tracking-widest text-right">Collection</th>
                                         <th className="p-5 text-[9px] font-black text-slate-500 uppercase tracking-widest text-right">10% Comm</th>
                                         <th className="p-5 text-[9px] font-black text-slate-500 uppercase tracking-widest text-right">90% Payout</th>
-                                        <th className="p-5 text-[9px] font-black text-slate-500 uppercase tracking-widest text-right">Secret Saved</th>
-                                        <th className="p-5 text-[9px] font-black text-slate-500 uppercase tracking-widest text-right">Net</th>
+                                        <th className="p-5 text-[9px] font-black text-slate-500 uppercase tracking-widest text-right">Unclaimed</th>
+                                        <th className="p-5 text-[9px] font-black text-slate-500 uppercase tracking-widest text-right">Retained</th>
                                     </tr>
                                 </thead>
                                 <tbody className="divide-y divide-white/5 font-mono text-xs">
@@ -373,10 +414,431 @@ const AdminPanel: React.FC<any> = ({
                                             <td className="p-5 text-right font-black text-white">{g.netProfit.toLocaleString()}</td>
                                         </tr>
                                     ))}
+                                    {summary.games.length === 0 && (
+                                        <tr><td colSpan={7} className="p-12 text-center text-slate-600 uppercase tracking-widest">No settled markets in the current cycle yet</td></tr>
+                                    )}
                                 </tbody>
                             </table>
                         </div>
                     </div>
+                </div>
+            )}
+
+            {activeTab === 'secondWallet' && (
+                <div className="animate-fade-in space-y-8">
+                    <div className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-4 gap-6">
+                        <StatCard title="2nd Wallet Balance" value={`PKR ${secondWalletBalance.toLocaleString()}`} color="text-amber-400" icon={Icons.wallet} />
+                        <StatCard title="Total Collected (Settled)" value={`PKR ${(secondWalletReport?.totals.totalCollected ?? 0).toLocaleString()}`} color="text-white" icon={Icons.chartBar} />
+                        <StatCard title="10% Commission Retained" value={`PKR ${(secondWalletReport?.totals.totalCommission ?? 0).toLocaleString()}`} color="text-amber-500" icon={Icons.star} />
+                        <StatCard title="90% Winner Payouts" value={`PKR ${(secondWalletReport?.totals.totalPaidOut ?? 0).toLocaleString()}`} color="text-emerald-400" icon={Icons.checkCircle} />
+                    </div>
+
+                    {/* Transfer & Safeguard Strip */}
+                    <div className="bg-slate-900/60 border border-amber-500/20 rounded-[2rem] p-6 flex flex-col lg:flex-row lg:items-center justify-between gap-6">
+                        <div className="space-y-1">
+                            <p className="text-[10px] font-black text-amber-400 uppercase tracking-widest">Game Collection &amp; Commission Wallet Controls</p>
+                            <div className="flex flex-wrap gap-x-6 gap-y-1 text-xs font-mono text-slate-300">
+                                <span>Reserved for Active Games: <strong className="text-sky-400">PKR {reservedUnsettledPool.toLocaleString()}</strong></span>
+                                <span>Available to Transfer: <strong className="text-emerald-400">PKR {transferableBalance.toLocaleString()}</strong></span>
+                                <span>Unclaimed (No Winners): <strong className="text-purple-400">PKR {(secondWalletReport?.totals.totalUnclaimedRetained ?? 0).toLocaleString()}</strong></span>
+                            </div>
+                        </div>
+                        <div className="flex flex-wrap items-center gap-3">
+                            <form onSubmit={handleSecondWalletTransfer} className="flex items-center gap-2">
+                                <input
+                                    type="number"
+                                    step="0.01"
+                                    min="0.01"
+                                    placeholder="Transfer PKR..."
+                                    value={transferAmount}
+                                    onChange={e => setTransferAmount(e.target.value)}
+                                    className="w-36 bg-slate-950 border border-white/10 rounded-xl px-4 py-2.5 text-xs text-white font-mono focus:outline-none focus:border-amber-500/50"
+                                />
+                                <button
+                                    type="button"
+                                    onClick={() => setTransferAmount(String(transferableBalance))}
+                                    className="px-3 py-2.5 rounded-xl bg-slate-800 hover:bg-slate-700 text-slate-300 text-[10px] font-black uppercase tracking-widest"
+                                >
+                                    Max
+                                </button>
+                                <button
+                                    type="submit"
+                                    disabled={isTransferring || transferableBalance <= 0}
+                                    className="px-5 py-2.5 rounded-xl bg-amber-500 hover:bg-amber-400 disabled:opacity-40 text-slate-950 text-[10px] font-black uppercase tracking-widest"
+                                >
+                                    {isTransferring ? 'Moving...' : 'Transfer to Main'}
+                                </button>
+                            </form>
+                            <button
+                                type="button"
+                                onClick={() => setIsSecondLedgerOpen(true)}
+                                className="px-4 py-2.5 rounded-xl bg-slate-950 border border-white/10 hover:border-amber-400 text-amber-400 text-[10px] font-black uppercase tracking-widest"
+                            >
+                                Quick Ledger Modal
+                            </button>
+                        </div>
+                    </div>
+                    {transferStatus && (
+                        <div className={`p-4 rounded-2xl border text-xs font-bold ${transferStatus.type === 'success' ? 'bg-emerald-500/10 border-emerald-500/30 text-emerald-400' : 'bg-red-500/10 border-red-500/30 text-red-400'}`}>
+                            {transferStatus.message}
+                        </div>
+                    )}
+
+                    {/* Report Sub-tabs & Filter */}
+                    <div className="flex flex-col sm:flex-row justify-between items-stretch sm:items-center gap-4">
+                        <div className="bg-slate-900/60 p-1.5 rounded-2xl flex items-center gap-1 border border-white/5 overflow-x-auto no-scrollbar">
+                            {[
+                                { id: 'collections', label: 'Collection Reports' },
+                                { id: 'commissions', label: 'Commission Reports' },
+                                { id: 'payouts', label: 'Payout Records' },
+                                { id: 'transactions', label: 'Transaction History' },
+                                { id: 'audits', label: 'Draw Audits' },
+                            ].map(sub => (
+                                <button
+                                    key={sub.id}
+                                    onClick={() => setSecondReportSubTab(sub.id as any)}
+                                    className={`shrink-0 px-4 py-2.5 rounded-xl text-[10px] font-black uppercase tracking-widest transition-all ${
+                                        secondReportSubTab === sub.id ? 'bg-amber-500 text-slate-950' : 'text-slate-400 hover:text-white'
+                                    }`}
+                                >
+                                    {sub.label}
+                                </button>
+                            ))}
+                        </div>
+                        <div className="flex items-center gap-2">
+                            <select
+                                value={reportGameFilter}
+                                onChange={e => setReportGameFilter(e.target.value)}
+                                className="bg-slate-900 border border-white/10 rounded-xl px-4 py-2.5 text-xs text-white font-bold uppercase tracking-wider focus:outline-none"
+                            >
+                                <option value="ALL">All Games</option>
+                                {games.map((g: Game) => (
+                                    <option key={g.id} value={g.name}>{g.name}</option>
+                                ))}
+                            </select>
+                            {secondReportSubTab === 'transactions' && (
+                                <select
+                                    value={txTypeFilter}
+                                    onChange={e => setTxTypeFilter(e.target.value)}
+                                    className="bg-slate-900 border border-white/10 rounded-xl px-4 py-2.5 text-xs text-white font-bold uppercase tracking-wider focus:outline-none"
+                                >
+                                    <option value="ALL">All Types</option>
+                                    <option value="COLLECTION">Collections</option>
+                                    <option value="COMMISSION">10% Commission</option>
+                                    <option value="WINNER_PAYOUT">Winner Payouts</option>
+                                    <option value="UNCLAIMED_RETENTION">Unclaimed Retained</option>
+                                    <option value="TRANSFER_TO_MAIN">Main Transfers</option>
+                                </select>
+                            )}
+                        </div>
+                    </div>
+
+                    {/* 1. GAME-WISE COLLECTION REPORT */}
+                    {secondReportSubTab === 'collections' && (
+                        <div className="space-y-8">
+                            <div className="bg-slate-900/40 rounded-[2.5rem] border border-white/5 overflow-hidden">
+                                <div className="p-6 sm:p-8 border-b border-white/5 flex justify-between items-center">
+                                    <h3 className="text-sm font-black text-white uppercase tracking-widest">Live Cycle — Game-Wise Collections</h3>
+                                    <span className="text-[10px] font-mono text-slate-400">Auto-synced to 2nd Wallet on every ticket</span>
+                                </div>
+                                <div className="overflow-x-auto no-scrollbar">
+                                    <table className="w-full text-left">
+                                        <thead className="bg-white/5">
+                                            <tr>
+                                                <th className="p-5 text-[9px] font-black text-slate-500 uppercase tracking-widest">Game</th>
+                                                <th className="p-5 text-[9px] font-black text-slate-500 uppercase tracking-widest">Draw</th>
+                                                <th className="p-5 text-[9px] font-black text-slate-500 uppercase tracking-widest">Status</th>
+                                                <th className="p-5 text-[9px] font-black text-slate-500 uppercase tracking-widest text-right">Bets</th>
+                                                <th className="p-5 text-[9px] font-black text-slate-500 uppercase tracking-widest text-right">Collected (100%)</th>
+                                                <th className="p-5 text-[9px] font-black text-slate-500 uppercase tracking-widest text-right">10% Comm</th>
+                                                <th className="p-5 text-[9px] font-black text-slate-500 uppercase tracking-widest text-right">90% Pool</th>
+                                            </tr>
+                                        </thead>
+                                        <tbody className="divide-y divide-white/5 font-mono text-xs">
+                                            {(secondWalletReport?.activeGameCollections || [])
+                                                .filter(r => reportGameFilter === 'ALL' || r.gameName === reportGameFilter)
+                                                .map(row => (
+                                                <tr key={row.gameId} className="hover:bg-white/[0.02]">
+                                                    <td className="p-5 text-white font-black uppercase tracking-widest">{row.gameName}</td>
+                                                    <td className="p-5 text-slate-400">{formatTime12h(row.drawTime)}</td>
+                                                    <td className="p-5">
+                                                        {row.payoutsApproved ? (
+                                                            <span className="px-2.5 py-1 rounded-full bg-emerald-500/10 border border-emerald-500/20 text-emerald-400 text-[9px] font-black uppercase">SETTLED #{row.winningNumber}</span>
+                                                        ) : row.isMarketOpen ? (
+                                                            <span className="px-2.5 py-1 rounded-full bg-amber-500/10 border border-amber-500/20 text-amber-400 text-[9px] font-black uppercase">OPEN</span>
+                                                        ) : (
+                                                            <span className="px-2.5 py-1 rounded-full bg-sky-500/10 border border-sky-500/20 text-sky-400 text-[9px] font-black uppercase">CLOSED</span>
+                                                        )}
+                                                    </td>
+                                                    <td className="p-5 text-right text-slate-300">{row.betsCount}</td>
+                                                    <td className="p-5 text-right text-white font-bold">PKR {row.totalCollection.toLocaleString()}</td>
+                                                    <td className="p-5 text-right text-amber-400">PKR {row.projectedCommission.toLocaleString()}</td>
+                                                    <td className="p-5 text-right text-emerald-400">PKR {row.projectedWinnerPool.toLocaleString()}</td>
+                                                </tr>
+                                            ))}
+                                        </tbody>
+                                    </table>
+                                </div>
+                            </div>
+
+                            <div className="bg-slate-900/40 rounded-[2.5rem] border border-white/5 overflow-hidden">
+                                <div className="p-6 sm:p-8 border-b border-white/5">
+                                    <h3 className="text-sm font-black text-slate-400 uppercase tracking-widest">Historical Settlement &amp; Collection Archive</h3>
+                                </div>
+                                <div className="overflow-x-auto no-scrollbar">
+                                    <table className="w-full text-left">
+                                        <thead className="bg-white/5">
+                                            <tr>
+                                                <th className="p-5 text-[9px] font-black text-slate-500 uppercase tracking-widest">Cycle</th>
+                                                <th className="p-5 text-[9px] font-black text-slate-500 uppercase tracking-widest">Game</th>
+                                                <th className="p-5 text-[9px] font-black text-slate-500 uppercase tracking-widest">Result</th>
+                                                <th className="p-5 text-[9px] font-black text-slate-500 uppercase tracking-widest text-right">Collection</th>
+                                                <th className="p-5 text-[9px] font-black text-slate-500 uppercase tracking-widest text-right">10% Comm</th>
+                                                <th className="p-5 text-[9px] font-black text-slate-500 uppercase tracking-widest text-right">90% Paid</th>
+                                                <th className="p-5 text-[9px] font-black text-slate-500 uppercase tracking-widest text-right">Unclaimed</th>
+                                                <th className="p-5 text-[9px] font-black text-slate-500 uppercase tracking-widest text-right">Winners</th>
+                                            </tr>
+                                        </thead>
+                                        <tbody className="divide-y divide-white/5 font-mono text-xs">
+                                            {filteredSettlements.map((s: GameSettlement) => (
+                                                <tr key={s.id} className="hover:bg-white/[0.02]">
+                                                    <td className="p-5 text-slate-400">{s.cycleKey}</td>
+                                                    <td className="p-5 text-white font-black uppercase">{s.gameName}</td>
+                                                    <td className="p-5"><span className="bg-slate-950 px-3 py-1 rounded-lg border border-white/10 text-amber-400 russo">{s.winningNumber}</span></td>
+                                                    <td className="p-5 text-right text-white">PKR {s.totalCollection.toLocaleString()}</td>
+                                                    <td className="p-5 text-right text-amber-400">PKR {s.commissionAmount.toLocaleString()}</td>
+                                                    <td className="p-5 text-right text-emerald-400">PKR {s.totalPaidOut.toLocaleString()}</td>
+                                                    <td className="p-5 text-right text-sky-400">PKR {s.unclaimedRetained.toLocaleString()}</td>
+                                                    <td className="p-5 text-right text-slate-300">{s.winnersCount}</td>
+                                                </tr>
+                                            ))}
+                                            {filteredSettlements.length === 0 && (
+                                                <tr><td colSpan={8} className="p-16 text-center text-slate-600 uppercase tracking-widest">No settled games recorded yet</td></tr>
+                                            )}
+                                        </tbody>
+                                    </table>
+                                </div>
+                            </div>
+                        </div>
+                    )}
+
+                    {/* 2. COMMISSION REPORT */}
+                    {secondReportSubTab === 'commissions' && (
+                        <div className="bg-slate-900/40 rounded-[2.5rem] border border-white/5 overflow-hidden">
+                            <div className="p-6 sm:p-8 border-b border-white/5 flex justify-between items-center">
+                                <h3 className="text-sm font-black text-amber-400 uppercase tracking-widest">10% Platform Commission Report</h3>
+                                <span className="text-xs font-mono text-amber-400 font-bold">
+                                    Total Retained: PKR {filteredSettlements.reduce((sum, s) => sum + s.commissionAmount, 0).toLocaleString()}
+                                </span>
+                            </div>
+                            <div className="overflow-x-auto no-scrollbar">
+                                <table className="w-full text-left">
+                                    <thead className="bg-white/5">
+                                        <tr>
+                                            <th className="p-5 text-[9px] font-black text-slate-500 uppercase tracking-widest">Settled At</th>
+                                            <th className="p-5 text-[9px] font-black text-slate-500 uppercase tracking-widest">Game</th>
+                                            <th className="p-5 text-[9px] font-black text-slate-500 uppercase tracking-widest">Result #</th>
+                                            <th className="p-5 text-[9px] font-black text-slate-500 uppercase tracking-widest text-right">Eligible Pool</th>
+                                            <th className="p-5 text-[9px] font-black text-slate-500 uppercase tracking-widest text-right">Rate</th>
+                                            <th className="p-5 text-[9px] font-black text-slate-500 uppercase tracking-widest text-right">Commission Retained</th>
+                                            <th className="p-5 text-[9px] font-black text-slate-500 uppercase tracking-widest">Verified By</th>
+                                        </tr>
+                                    </thead>
+                                    <tbody className="divide-y divide-white/5 font-mono text-xs">
+                                        {filteredSettlements.map((s: GameSettlement) => (
+                                            <tr key={s.id} className="hover:bg-white/[0.02]">
+                                                <td className="p-5 text-slate-400 whitespace-nowrap">{new Date(s.settledAt).toLocaleString()}</td>
+                                                <td className="p-5 text-white font-black uppercase">{s.gameName}</td>
+                                                <td className="p-5 text-amber-400 font-bold">{s.winningNumber}</td>
+                                                <td className="p-5 text-right text-slate-300">PKR {s.totalCollection.toLocaleString()}</td>
+                                                <td className="p-5 text-right text-slate-400">{Math.round(s.commissionRate * 100)}%</td>
+                                                <td className="p-5 text-right font-black text-amber-400">PKR {s.commissionAmount.toLocaleString()}</td>
+                                                <td className="p-5 text-slate-400 uppercase">{s.verifiedBy || 'Guru'}</td>
+                                            </tr>
+                                        ))}
+                                        {filteredSettlements.length === 0 && (
+                                            <tr><td colSpan={7} className="p-16 text-center text-slate-600 uppercase tracking-widest">No commission records yet</td></tr>
+                                        )}
+                                    </tbody>
+                                </table>
+                            </div>
+                        </div>
+                    )}
+
+                    {/* 3. PAYOUT RECORDS */}
+                    {secondReportSubTab === 'payouts' && (
+                        <div className="bg-slate-900/40 rounded-[2.5rem] border border-white/5 overflow-hidden">
+                            <div className="p-6 sm:p-8 border-b border-white/5 flex justify-between items-center">
+                                <h3 className="text-sm font-black text-emerald-400 uppercase tracking-widest">Winner Payout Records (90% Pool Transfers)</h3>
+                                <span className="text-xs font-mono text-emerald-400 font-bold">
+                                    Total Paid: PKR {filteredPayoutRecords.reduce((sum, p) => sum + p.payoutAmount, 0).toLocaleString()}
+                                </span>
+                            </div>
+                            <div className="overflow-x-auto no-scrollbar">
+                                <table className="w-full text-left">
+                                    <thead className="bg-white/5">
+                                        <tr>
+                                            <th className="p-5 text-[9px] font-black text-slate-500 uppercase tracking-widest">Settled At</th>
+                                            <th className="p-5 text-[9px] font-black text-slate-500 uppercase tracking-widest">Game</th>
+                                            <th className="p-5 text-[9px] font-black text-slate-500 uppercase tracking-widest">Client</th>
+                                            <th className="p-5 text-[9px] font-black text-slate-500 uppercase tracking-widest">Type</th>
+                                            <th className="p-5 text-[9px] font-black text-slate-500 uppercase tracking-widest">Matched #</th>
+                                            <th className="p-5 text-[9px] font-black text-slate-500 uppercase tracking-widest text-right">Winning Stake</th>
+                                            <th className="p-5 text-[9px] font-black text-slate-500 uppercase tracking-widest text-right">90% Payout</th>
+                                        </tr>
+                                    </thead>
+                                    <tbody className="divide-y divide-white/5 font-mono text-xs">
+                                        {filteredPayoutRecords.map((p: PayoutRecord) => (
+                                            <tr key={p.id} className="hover:bg-white/[0.02]">
+                                                <td className="p-5 text-slate-400 whitespace-nowrap">{new Date(p.settledAt).toLocaleString()}</td>
+                                                <td className="p-5 text-white font-black uppercase">{p.gameName} <span className="text-amber-400">#{p.winningNumber}</span></td>
+                                                <td className="p-5">
+                                                    <p className="text-white font-bold uppercase">{p.userName || p.userId}</p>
+                                                    <p className="text-[10px] text-slate-500">{p.userId}</p>
+                                                </td>
+                                                <td className="p-5 text-sky-400">{p.subGameType}</td>
+                                                <td className="p-5 text-slate-300">{Array.isArray(p.matchedNumbers) ? p.matchedNumbers.join(', ') : ''}</td>
+                                                <td className="p-5 text-right text-slate-300">PKR {p.winningStake.toLocaleString()}</td>
+                                                <td className="p-5 text-right font-black text-emerald-400">PKR {p.payoutAmount.toLocaleString()}</td>
+                                            </tr>
+                                        ))}
+                                        {filteredPayoutRecords.length === 0 && (
+                                            <tr><td colSpan={7} className="p-16 text-center text-slate-600 uppercase tracking-widest">No winner payouts recorded yet</td></tr>
+                                        )}
+                                    </tbody>
+                                </table>
+                            </div>
+                        </div>
+                    )}
+
+                    {/* 4. COMPLETE SECOND WALLET TRANSACTION HISTORY */}
+                    {secondReportSubTab === 'transactions' && (
+                        <div className="bg-slate-900/40 rounded-[2.5rem] border border-white/5 overflow-hidden">
+                            <div className="p-6 sm:p-8 border-b border-white/5">
+                                <h3 className="text-sm font-black text-white uppercase tracking-widest">Second Wallet Complete Transaction History</h3>
+                            </div>
+                            <div className="overflow-x-auto no-scrollbar">
+                                <table className="w-full text-left font-mono text-[11px]">
+                                    <thead className="bg-white/5">
+                                        <tr>
+                                            <th className="p-5 text-[9px] font-black text-slate-500 uppercase tracking-widest">Timestamp</th>
+                                            <th className="p-5 text-[9px] font-black text-slate-500 uppercase tracking-widest">Type</th>
+                                            <th className="p-5 text-[9px] font-black text-slate-500 uppercase tracking-widest">Game</th>
+                                            <th className="p-5 text-[9px] font-black text-slate-500 uppercase tracking-widest">Description</th>
+                                            <th className="p-5 text-[9px] font-black text-slate-500 uppercase tracking-widest text-right">Debit</th>
+                                            <th className="p-5 text-[9px] font-black text-slate-500 uppercase tracking-widest text-right">Credit</th>
+                                            <th className="p-5 text-[9px] font-black text-slate-500 uppercase tracking-widest text-right">Balance</th>
+                                        </tr>
+                                    </thead>
+                                    <tbody className="divide-y divide-white/5">
+                                        {filteredSecondTransactions.map((tx: SecondWalletTransaction) => (
+                                            <tr key={tx.id} className="hover:bg-white/[0.02]">
+                                                <td className="p-5 text-slate-400 whitespace-nowrap">{new Date(tx.timestamp).toLocaleString()}</td>
+                                                <td className="p-5">
+                                                    <span className={`px-2.5 py-1 rounded-full text-[9px] font-black uppercase ${
+                                                        tx.txType === 'COLLECTION' ? 'bg-sky-500/10 text-sky-400 border border-sky-500/20' :
+                                                        tx.txType === 'COMMISSION' ? 'bg-amber-500/10 text-amber-400 border border-amber-500/20' :
+                                                        tx.txType === 'WINNER_PAYOUT' ? 'bg-emerald-500/10 text-emerald-400 border border-emerald-500/20' :
+                                                        tx.txType === 'UNCLAIMED_RETENTION' ? 'bg-purple-500/10 text-purple-400 border border-purple-500/20' :
+                                                        'bg-red-500/10 text-red-400 border border-red-500/20'
+                                                    }`}>
+                                                        {tx.txType.replace(/_/g, ' ')}
+                                                    </span>
+                                                </td>
+                                                <td className="p-5 text-white font-bold uppercase">{tx.gameName || '-'}</td>
+                                                <td className="p-5 text-slate-300">{tx.description}</td>
+                                                <td className="p-5 text-right text-red-400">{tx.debit > 0 ? `-${Number(tx.debit).toFixed(2)}` : '-'}</td>
+                                                <td className="p-5 text-right text-emerald-400">{tx.credit > 0 ? `+${Number(tx.credit).toFixed(2)}` : '-'}</td>
+                                                <td className="p-5 text-right font-bold text-amber-400">PKR {Number(tx.balance).toFixed(2)}</td>
+                                            </tr>
+                                        ))}
+                                        {filteredSecondTransactions.length === 0 && (
+                                            <tr><td colSpan={7} className="p-16 text-center text-slate-600 uppercase tracking-widest">No transactions recorded yet</td></tr>
+                                        )}
+                                    </tbody>
+                                </table>
+                            </div>
+                        </div>
+                    )}
+                    {/* 5. CRYPTOGRAPHIC DRAW AUDITS */}
+                    {secondReportSubTab === 'audits' && (
+                        <div className="bg-slate-900/40 rounded-[2.5rem] border border-white/5 overflow-hidden">
+                            <div className="p-6 sm:p-8 border-b border-white/5 flex flex-col sm:flex-row justify-between items-start sm:items-center gap-2">
+                                <div>
+                                    <h3 className="text-sm font-black text-emerald-400 uppercase tracking-widest">Automated CSPRNG Draw Audits</h3>
+                                    <p className="text-[10px] font-mono text-slate-400 mt-1">Independent number generation proofs with SHA-256 bets digest &amp; tamper verification</p>
+                                </div>
+                                <span className="text-xs font-mono text-slate-400">{filteredDrawAudits.length} audit record(s)</span>
+                            </div>
+                            <div className="p-6 space-y-4">
+                                {filteredDrawAudits.map((audit: DrawAudit) => {
+                                    const ver = auditVerificationMap[audit.id];
+                                    return (
+                                        <div key={audit.id} className="bg-slate-950/60 border border-white/10 rounded-2xl p-5 space-y-3">
+                                            <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-3">
+                                                <div className="flex flex-wrap items-center gap-3">
+                                                    <span className="text-base font-black text-white russo uppercase">{audit.gameName}</span>
+                                                    <span className="px-3 py-1 rounded-lg bg-amber-500/10 border border-amber-500/30 text-amber-400 font-black russo text-base">
+                                                        #{audit.winningNumber}
+                                                    </span>
+                                                    <span className="px-2.5 py-0.5 rounded-full bg-emerald-500/10 border border-emerald-500/20 text-emerald-400 text-[9px] font-black uppercase">
+                                                        {audit.drawStage} · {audit.generationMode}
+                                                    </span>
+                                                    <span className="text-[10px] font-mono text-slate-500">
+                                                        {audit.cycleKey} · {new Date(audit.generatedAt).toLocaleString()}
+                                                    </span>
+                                                </div>
+                                                <div className="flex items-center gap-2">
+                                                    {ver && (
+                                                        <span className={`px-2.5 py-1 rounded-full text-[9px] font-black uppercase border ${
+                                                            ver.verified
+                                                                ? 'bg-emerald-500/15 border-emerald-500/30 text-emerald-400'
+                                                                : 'bg-red-500/15 border-red-500/30 text-red-400'
+                                                        }`}>
+                                                            {ver.verified ? `SHA-256 Verified (${ver.source})` : 'Hash Mismatch'}
+                                                        </span>
+                                                    )}
+                                                    <button
+                                                        type="button"
+                                                        onClick={() => handleVerifyAudit(audit)}
+                                                        disabled={verifyingAuditId === audit.id}
+                                                        className="px-4 py-2 rounded-xl bg-amber-500 hover:bg-amber-400 disabled:opacity-50 text-slate-950 text-[10px] font-black uppercase tracking-widest"
+                                                    >
+                                                        {verifyingAuditId === audit.id ? 'Verifying...' : 'Verify SHA-256'}
+                                                    </button>
+                                                </div>
+                                            </div>
+                                            <div className="grid grid-cols-2 sm:grid-cols-6 gap-2 text-[10px] font-mono bg-slate-900/60 p-3 rounded-xl border border-white/5">
+                                                <div><span className="text-slate-500 block">Bets</span><strong className="text-white">{audit.participatingBetsCount}</strong></div>
+                                                <div><span className="text-slate-500 block">Collected</span><strong className="text-white">PKR {audit.totalCollection.toLocaleString()}</strong></div>
+                                                <div><span className="text-slate-500 block">10% Comm</span><strong className="text-amber-400">PKR {audit.commissionAmount.toLocaleString()}</strong></div>
+                                                <div><span className="text-slate-500 block">90% Pool</span><strong className="text-sky-400">PKR {audit.winnerPoolAmount.toLocaleString()}</strong></div>
+                                                <div><span className="text-slate-500 block">Paid Out</span><strong className="text-emerald-400">PKR {audit.totalPaidOut.toLocaleString()}</strong></div>
+                                                <div><span className="text-slate-500 block">Winners</span><strong className="text-white">{audit.winnersCount}</strong></div>
+                                            </div>
+                                            <div className="grid grid-cols-1 md:grid-cols-3 gap-2 text-[10px] font-mono">
+                                                <div className="bg-slate-900/50 p-2.5 rounded-xl border border-white/5">
+                                                    <span className="text-[8px] text-slate-500 uppercase block">Draw Seed</span>
+                                                    <span className="text-slate-300 break-all">{audit.drawSeed}</span>
+                                                </div>
+                                                <div className="bg-slate-900/50 p-2.5 rounded-xl border border-white/5">
+                                                    <span className="text-[8px] text-slate-500 uppercase block">Bets Digest</span>
+                                                    <span className="text-slate-300 break-all">{audit.betsDigest}</span>
+                                                </div>
+                                                <div className="bg-slate-900/50 p-2.5 rounded-xl border border-white/5">
+                                                    <span className="text-[8px] text-slate-500 uppercase block">Proof Hash</span>
+                                                    <span className="text-emerald-400 break-all">{audit.proofHash}</span>
+                                                </div>
+                                            </div>
+                                        </div>
+                                    );
+                                })}
+                                {filteredDrawAudits.length === 0 && (
+                                    <div className="py-16 text-center text-slate-600 uppercase tracking-widest text-xs font-mono">No draw audit proofs recorded yet</div>
+                                )}
+                            </div>
+                        </div>
+                    )}
                 </div>
             )}
 
@@ -520,117 +982,168 @@ const AdminPanel: React.FC<any> = ({
             )}
 
             {activeTab === 'games' && (
-                <div className="animate-fade-in grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-3 xl:grid-cols-4 gap-6">
-                    {games.map((game: Game) => {
-                        const hasWinner = !!game.winningNumber && !game.winningNumber.endsWith('_');
-                        const isPayoutApproved = !!game.payoutsApproved;
-                        const isVisible = game.isVisible !== false;
-                        const logo = getDynamicLogo(game.name);
+                <div className="animate-fade-in space-y-6">
+                    {marketNotice && (
+                        <div className={`p-4 rounded-2xl border text-xs font-bold flex justify-between items-center ${
+                            marketNotice.type === 'success'
+                                ? 'bg-emerald-500/10 border-emerald-500/30 text-emerald-400'
+                                : 'bg-red-500/10 border-red-500/30 text-red-400'
+                        }`}>
+                            <span>{marketNotice.message}</span>
+                            <button onClick={() => setMarketNotice(null)} className="opacity-70 hover:opacity-100 ml-4">{Icons.close}</button>
+                        </div>
+                    )}
+                    <div className="bg-slate-900/60 border border-emerald-500/20 rounded-2xl p-4 flex flex-col sm:flex-row justify-between items-start sm:items-center gap-3">
+                        <div>
+                            <p className="text-[10px] font-black text-emerald-400 uppercase tracking-widest">Automated CSPRNG Winner Selection Active</p>
+                            <p className="text-[11px] text-slate-400 mt-0.5">
+                                Winning numbers are generated independently after booking closes, locked with a SHA-256 audit proof, and settled automatically (10% Comm / 90% Winners).
+                            </p>
+                        </div>
+                        <button
+                            type="button"
+                            onClick={() => { setActiveTab('secondWallet'); setSecondReportSubTab('audits'); }}
+                            className="shrink-0 px-4 py-2 rounded-xl bg-slate-950 border border-emerald-500/30 hover:border-emerald-400 text-emerald-400 text-[10px] font-black uppercase tracking-widest transition-colors"
+                        >
+                            View Draw Audits
+                        </button>
+                    </div>
+                    <div className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-3 xl:grid-cols-4 gap-6">
+                        {games.map((game: Game) => {
+                            const hasFinalWinner = !!game.winningNumber && !game.winningNumber.endsWith('_');
+                            const isPartialAK = !!game.winningNumber && game.winningNumber.endsWith('_');
+                            const isPayoutApproved = !!game.payoutsApproved;
+                            const isVisible = game.isVisible !== false;
+                            const isOpen = !!game.isMarketOpen;
+                            const logo = getDynamicLogo(game.name);
+                            const isRunningThisDraw = runningAutoDrawId === game.id;
 
-                        return (
-                            <div key={game.id} className={`bg-slate-900/40 rounded-[2rem] border border-white/5 p-6 flex flex-col group transition-all duration-500 ${!isVisible ? 'opacity-60 grayscale-[0.4]' : ''}`}>
-                                <div className="flex justify-between items-start mb-6">
-                                    <div className="flex items-center gap-3 min-w-0">
-                                        <img src={logo} alt={game.name} className="w-10 h-10 rounded-lg shrink-0 border border-white/5" />
-                                        <div className="min-w-0">
-                                            <h4 className="text-xl font-black text-white russo tracking-tighter mb-1 flex items-center gap-2 truncate">
-                                                {game.name}
-                                                {!isVisible && <span className="shrink-0 text-[8px] font-black bg-slate-950 text-slate-500 px-2 py-0.5 rounded-full border border-white/5">HIDDEN</span>}
-                                            </h4>
-                                            <p className="text-[10px] font-bold text-slate-500 uppercase tracking-widest">Draw @ {game.drawTime}</p>
+                            return (
+                                <div key={game.id} className={`bg-slate-900/40 rounded-[2rem] border border-white/5 p-6 flex flex-col group transition-all duration-500 ${!isVisible ? 'opacity-60 grayscale-[0.4]' : ''}`}>
+                                    <div className="flex justify-between items-start mb-4">
+                                        <div className="flex items-center gap-3 min-w-0">
+                                            <img src={logo} alt={game.name} className="w-10 h-10 rounded-lg shrink-0 border border-white/5" />
+                                            <div className="min-w-0">
+                                                <h4 className="text-xl font-black text-white russo tracking-tighter mb-1 flex items-center gap-2 truncate">
+                                                    {game.name}
+                                                    {!isVisible && <span className="shrink-0 text-[8px] font-black bg-slate-950 text-slate-500 px-2 py-0.5 rounded-full border border-white/5">HIDDEN</span>}
+                                                </h4>
+                                                <p className="text-[10px] font-bold text-slate-500 uppercase tracking-widest">Draw @ {formatTime12h(game.drawTime)}</p>
+                                            </div>
                                         </div>
-                                    </div>
-                                    <div className="flex gap-1">
-                                        <button 
-                                            onClick={() => { setSelectedGameForConfig(game); setIsGameConfigModalOpen(true); }}
-                                            className="p-2 rounded-xl bg-slate-800/50 text-slate-400 hover:text-white border border-white/5 transition-all"
-                                        >
-                                            <svg xmlns="http://www.w3.org/2000/svg" className="h-4 w-4" viewBox="0 0 20 20" fill="currentColor">
-                                                <path fillRule="evenodd" d="M11.49 3.17c-.38-1.56-2.6-1.56-2.98 0a1.532 1.532 0 01-2.286.948c-1.372-.836-2.942.734-2.106 2.106.54.886.061 2.042-.947 2.287-1.561.379-1.561 2.6 0 2.978a1.532 1.532 0 01.947 2.287c-.836 1.372.734 2.942 2.106 2.106a1.532 1.532 0 012.287.947c.379 1.561 2.6 1.561 2.978 0a1.533 1.533 0 012.287-.947c1.372.836 2.942-.734 2.106-2.106a1.533 1.533 0 01.947-2.287c1.561-.379 1.561-2.6 0-2.978a1.532 1.532 0 01-.947-2.287c.836-1.372-.734-2.942-2.106-2.106a1.532 1.532 0 01-2.287-.947zM10 13a3 3 0 100-6 3 3 0 000 6z" clipRule="evenodd" />
-                                            </svg>
-                                        </button>
-                                        <button 
-                                            onClick={() => handleToggleVisibility(game.id)}
-                                            className={`p-2 rounded-xl border transition-all ${isVisible ? 'bg-emerald-500/10 text-emerald-500 border-emerald-500/20' : 'bg-red-500/10 text-red-500 border-red-500/20'}`}
-                                        >
-                                            {isVisible ? Icons.eye : Icons.eyeOff}
-                                        </button>
-                                    </div>
-                                </div>
-
-                                <div className="bg-slate-950/60 rounded-2xl p-4 border border-white/5 text-center min-h-[110px] flex flex-col justify-center mb-4">
-                                    {hasWinner ? (
-                                        <>
-                                            <p className="text-[9px] font-black text-emerald-500 uppercase tracking-widest mb-1">Result Declared</p>
-                                            <p className="text-5xl font-black text-white russo gold-shimmer">{game.winningNumber}</p>
-                                        </>
-                                    ) : (
-                                        <div className="space-y-2">
-                                            <p className="text-[9px] font-black text-slate-600 uppercase tracking-widest">Sync Outcome</p>
-                                            <input 
-                                                type="text" 
-                                                placeholder="00"
-                                                value={winningNumbers[game.id] || ''}
-                                                maxLength={2}
-                                                onChange={(e) => setWinningNumbers(prev => ({...prev, [game.id]: e.target.value.replace(/\D/g, '')}))}
-                                                className="w-full bg-transparent border-b border-white/10 text-white text-center font-black russo text-4xl outline-none"
-                                            />
-                                        </div>
-                                    )}
-                                </div>
-
-                                {(game.totalPool ?? 0) > 0 && (
-                                    <div className="flex justify-between items-center text-[10px] font-mono bg-slate-950/40 px-3 py-2 rounded-xl border border-white/5 mb-2">
-                                        <span className="text-slate-400">Pool: PKR {(game.totalPool || 0).toLocaleString()}</span>
-                                        <span className="text-emerald-400 font-bold">90%: PKR {(game.winnerPool || 0).toLocaleString()}</span>
-                                    </div>
-                                )}
-
-                                {!hasWinner && (
-                                    <PotentialWinners 
-                                        gameId={game.id} 
-                                        gameName={game.name}
-                                        winningNum={winningNumbers[game.id] || ''} 
-                                        bets={bets} 
-                                        users={users} 
-                                    />
-                                )}
-
-                                <div className="grid grid-cols-2 gap-2 mt-4">
-                                    {!hasWinner ? (
-                                        <button 
-                                            onClick={() => handleDeclareWinner(game.id, game.name)} 
-                                            className="col-span-2 py-4 rounded-xl bg-red-600 text-white font-black text-xs uppercase tracking-widest hover:bg-red-500 transition-all shadow-lg shadow-red-900/20"
-                                        >
-                                            DECLARE
-                                        </button>
-                                    ) : (
-                                        <>
+                                        <div className="flex gap-1">
                                             <button 
-                                                disabled={isPayoutApproved}
-                                                onClick={() => {
-                                                    const newVal = prompt('Edit Declared Number:', game.winningNumber);
-                                                    if (newVal !== null && newVal.match(/^\d{1,2}$/)) {
-                                                        updateWinner(game.id, newVal);
-                                                    }
-                                                }} 
-                                                className="py-3 rounded-xl bg-slate-800 text-slate-400 font-black text-[10px] uppercase tracking-widest disabled:opacity-30"
+                                                onClick={() => { setSelectedGameForConfig(game); setIsGameConfigModalOpen(true); }}
+                                                className="p-2 rounded-xl bg-slate-800/50 text-slate-400 hover:text-white border border-white/5 transition-all"
                                             >
-                                                EDIT NUM
+                                                <svg xmlns="http://www.w3.org/2000/svg" className="h-4 w-4" viewBox="0 0 20 20" fill="currentColor">
+                                                    <path fillRule="evenodd" d="M11.49 3.17c-.38-1.56-2.6-1.56-2.98 0a1.532 1.532 0 01-2.286.948c-1.372-.836-2.942.734-2.106 2.106.54.886.061 2.042-.947 2.287-1.561.379-1.561 2.6 0 2.978a1.532 1.532 0 01.947 2.287c-.836 1.372.734 2.942 2.106 2.106a1.532 1.532 0 012.287.947c.379 1.561 2.6 1.561 2.978 0a1.533 1.533 0 012.287-.947c1.372.836 2.942-.734 2.106-2.106a1.533 1.533 0 01.947-2.287c1.561-.379 1.561-2.6 0-2.978a1.532 1.532 0 01-.947-2.287c.836-1.372-.734-2.942-2.106-2.106a1.532 1.532 0 01-2.287-.947zM10 13a3 3 0 100-6 3 3 0 000 6z" clipRule="evenodd" />
+                                                </svg>
                                             </button>
                                             <button 
-                                                disabled={isPayoutApproved}
-                                                onClick={() => approvePayouts(game.id)} 
-                                                className={`py-3 rounded-xl font-black text-[10px] uppercase tracking-widest ${isPayoutApproved ? 'bg-emerald-900/10 text-emerald-500' : 'bg-emerald-600 text-white'}`}
+                                                onClick={() => handleToggleVisibility(game.id)}
+                                                className={`p-2 rounded-xl border transition-all ${isVisible ? 'bg-emerald-500/10 text-emerald-500 border-emerald-500/20' : 'bg-red-500/10 text-red-500 border-red-500/20'}`}
                                             >
-                                                {isPayoutApproved ? 'SETTLED' : 'APPROVE'}
+                                                {isVisible ? Icons.eye : Icons.eyeOff}
                                             </button>
-                                        </>
+                                        </div>
+                                    </div>
+
+                                    <div className="mb-3 flex items-center justify-between">
+                                        {isPayoutApproved ? (
+                                            <span className="px-2.5 py-1 rounded-full bg-emerald-500/10 border border-emerald-500/20 text-emerald-400 text-[9px] font-black uppercase tracking-wider">AUTO-SETTLED &amp; AUDITED</span>
+                                        ) : isPartialAK ? (
+                                            <span className="px-2.5 py-1 rounded-full bg-purple-500/10 border border-purple-500/20 text-purple-400 text-[9px] font-black uppercase tracking-wider">AWAITING AKC AUTO-DRAW</span>
+                                        ) : isOpen ? (
+                                            <span className="px-2.5 py-1 rounded-full bg-amber-500/10 border border-amber-500/20 text-amber-400 text-[9px] font-black uppercase tracking-wider">OPEN FOR BETS</span>
+                                        ) : (
+                                            <span className="px-2.5 py-1 rounded-full bg-sky-500/10 border border-sky-500/20 text-sky-400 text-[9px] font-black uppercase tracking-wider">CLOSED — AUTO-DRAW READY</span>
+                                        )}
+
+                                        {!isPayoutApproved && !hasFinalWinner && !isPartialAK && (
+                                            isOpen ? (
+                                                <button
+                                                    type="button"
+                                                    onClick={() => handleCloseMarket(game)}
+                                                    className="text-[9px] font-black text-red-400 hover:text-red-300 uppercase tracking-wider underline underline-offset-4"
+                                                >
+                                                    Close Now
+                                                </button>
+                                            ) : game.isManuallyClosed ? (
+                                                <button
+                                                    type="button"
+                                                    onClick={() => handleReopenMarket(game)}
+                                                    className="text-[9px] font-black text-slate-400 hover:text-white uppercase tracking-wider underline underline-offset-4"
+                                                >
+                                                    Reopen
+                                                </button>
+                                            ) : null
+                                        )}
+                                    </div>
+
+                                    <div className="bg-slate-950/60 rounded-2xl p-4 border border-white/5 text-center min-h-[110px] flex flex-col justify-center mb-4">
+                                        {hasFinalWinner || isPartialAK ? (
+                                            <>
+                                                <p className="text-[9px] font-black text-emerald-500 uppercase tracking-widest mb-1">
+                                                    {isPartialAK ? 'Open Digit (CSPRNG Locked)' : 'CSPRNG Verified Result'}
+                                                </p>
+                                                <p className="text-5xl font-black text-white russo gold-shimmer">{game.winningNumber}</p>
+                                            </>
+                                        ) : (
+                                            <div className="space-y-1.5">
+                                                <p className="text-[9px] font-black text-slate-400 uppercase tracking-widest">
+                                                    {isOpen ? 'Booking Window Active' : 'Auto-Draw Queue'}
+                                                </p>
+                                                <p className="text-xs font-mono text-amber-400 font-bold">
+                                                    {isOpen
+                                                        ? `Auto-draws at ${formatTime12h(game.drawTime)} PKT`
+                                                        : 'Ready for CSPRNG Draw'}
+                                                </p>
+                                                <p className="text-[9px] text-slate-500">Manual entry disabled (anti-tamper)</p>
+                                            </div>
+                                        )}
+                                    </div>
+
+                                    {(game.totalPool ?? 0) > 0 && (
+                                        <div className="flex justify-between items-center text-[10px] font-mono bg-slate-950/40 px-3 py-2 rounded-xl border border-white/5 mb-2">
+                                            <span className="text-slate-400">2nd Wallet: PKR {(game.totalPool || 0).toLocaleString()}</span>
+                                            <span className="text-amber-400 font-bold">10%: {(game.commissionPool ?? Math.round((game.totalPool || 0) * 0.1 * 100) / 100).toLocaleString()}</span>
+                                        </div>
                                     )}
+
+                                    <div className="mt-auto pt-2">
+                                        {!hasFinalWinner && !isPartialAK ? (
+                                            <button 
+                                                type="button"
+                                                disabled={isOpen || isRunningThisDraw}
+                                                onClick={() => handleRunAutoDraw(game)} 
+                                                className="w-full py-4 rounded-xl bg-amber-500 text-slate-950 font-black text-xs uppercase tracking-widest hover:bg-amber-400 disabled:bg-slate-800 disabled:text-slate-500 transition-all shadow-lg shadow-amber-500/10"
+                                            >
+                                                {isRunningThisDraw ? 'DRAWING...' : isOpen ? 'CLOSE MARKET TO AUTO-DRAW' : 'RUN AUTO-DRAW NOW'}
+                                            </button>
+                                        ) : isPayoutApproved ? (
+                                            <button
+                                                type="button"
+                                                onClick={() => { setActiveTab('secondWallet'); setSecondReportSubTab('audits'); }}
+                                                className="w-full py-3.5 rounded-xl bg-emerald-500/10 border border-emerald-500/20 text-emerald-400 font-black text-[10px] uppercase tracking-widest hover:bg-emerald-500/20 transition-all"
+                                            >
+                                                LOCKED · VIEW AUDIT PROOF
+                                            </button>
+                                        ) : (
+                                            <button
+                                                type="button"
+                                                disabled={isPartialAK}
+                                                onClick={() => approvePayouts(game.id)}
+                                                className="w-full py-3.5 rounded-xl bg-emerald-600 text-white font-black text-[10px] uppercase tracking-widest disabled:bg-slate-800 disabled:text-slate-500"
+                                            >
+                                                {isPartialAK ? 'AWAITING AKC DRAW' : 'FINALIZE SETTLEMENT'}
+                                            </button>
+                                        )}
+                                    </div>
                                 </div>
-                            </div>
-                        );
-                    })}
+                            );
+                        })}
+                    </div>
                 </div>
             )}
 
@@ -777,12 +1290,13 @@ const AdminPanel: React.FC<any> = ({
                 </div>
             </Modal>
 
-            <Modal isOpen={isSecretLedgerOpen} onClose={() => setIsSecretLedgerOpen(false)} title="Admin Secret Wallet Ledger" size="xl" themeColor="amber">
+            <Modal isOpen={isSecondLedgerOpen} onClose={() => setIsSecondLedgerOpen(false)} title="Second Wallet Transaction Ledger" size="xl" themeColor="amber">
                 <div className="bg-slate-950/50 rounded-3xl border border-white/5 overflow-hidden">
                     <table className="w-full text-left font-mono text-[10px]">
                         <thead className="bg-white/5">
                             <tr>
                                 <th className="p-4 text-slate-500 uppercase">Timestamp</th>
+                                <th className="p-4 text-slate-500 uppercase">Type</th>
                                 <th className="p-4 text-slate-500 uppercase">Narration</th>
                                 <th className="p-4 text-slate-500 uppercase text-right">Debit</th>
                                 <th className="p-4 text-slate-500 uppercase text-right">Credit</th>
@@ -790,19 +1304,20 @@ const AdminPanel: React.FC<any> = ({
                             </tr>
                         </thead>
                         <tbody className="divide-y divide-white/5">
-                            {[...(admin?.secretLedger || [])].reverse().map((e: LedgerEntry) => (
+                            {(secondWalletReport?.transactions || [...(admin?.secretLedger || [])].reverse()).map((e: any) => (
                                 <tr key={e.id}>
-                                    <td className="p-4 text-slate-400">{new Date(e.timestamp).toLocaleString()}</td>
+                                    <td className="p-4 text-slate-400 whitespace-nowrap">{new Date(e.timestamp).toLocaleString()}</td>
+                                    <td className="p-4 text-amber-400 uppercase">{(e.txType || 'ENTRY').replace(/_/g, ' ')}</td>
                                     <td className="p-4 text-white uppercase">{e.description}</td>
-                                    <td className="p-4 text-right text-red-400">-{Number(e.debit).toFixed(2)}</td>
-                                    <td className="p-4 text-right text-emerald-400">+{Number(e.credit).toFixed(2)}</td>
+                                    <td className="p-4 text-right text-red-400">{Number(e.debit) > 0 ? `-${Number(e.debit).toFixed(2)}` : '-'}</td>
+                                    <td className="p-4 text-right text-emerald-400">{Number(e.credit) > 0 ? `+${Number(e.credit).toFixed(2)}` : '-'}</td>
                                     <td className="p-4 text-right font-bold text-amber-400">PKR {Number(e.balance).toFixed(2)}</td>
                                 </tr>
                             ))}
-                            {(!admin?.secretLedger || admin.secretLedger.length === 0) && (
+                            {(!secondWalletReport?.transactions?.length && !admin?.secretLedger?.length) && (
                                 <tr>
-                                    <td colSpan={5} className="p-12 text-center text-slate-500 uppercase tracking-widest">
-                                        No secret wallet entries yet
+                                    <td colSpan={6} className="p-12 text-center text-slate-500 uppercase tracking-widest">
+                                        No Second Wallet transactions yet
                                     </td>
                                 </tr>
                             )}
@@ -810,6 +1325,7 @@ const AdminPanel: React.FC<any> = ({
                     </table>
                 </div>
             </Modal>
+
         </div>
     );
 };
@@ -942,6 +1458,8 @@ const DealerForm: React.FC<{ dealer?: Dealer; onSave: (d: Dealer, originalId?: s
         prizeRates: { oneDigitOpen: 90, oneDigitClose: 90, twoDigit: 900 },
         wallet: 0, isRestricted: false, avatarUrl: ''
     });
+    const [error, setError] = useState<string | null>(null);
+    const [isSaving, setIsSaving] = useState(false);
 
     const handleChange = (e: React.ChangeEvent<HTMLInputElement>) => {
         const { name, value, type } = e.target;
@@ -953,11 +1471,25 @@ const DealerForm: React.FC<{ dealer?: Dealer; onSave: (d: Dealer, originalId?: s
         }
     };
 
+    const handleSubmit = async (e: React.FormEvent) => {
+        e.preventDefault();
+        setError(null);
+        setIsSaving(true);
+        try {
+            await onSave(formData, dealer?.id);
+            onClose();
+        } catch (err: any) {
+            setError(err?.message || 'Failed to save dealer profile.');
+        } finally {
+            setIsSaving(false);
+        }
+    };
+
     const inputClass = "w-full bg-slate-950/50 border border-white/5 rounded-2xl p-4 text-white text-sm outline-none";
     const labelClass = "block text-[10px] font-black text-slate-500 uppercase tracking-widest mb-2 ml-1";
 
     return (
-        <form onSubmit={(e) => { e.preventDefault(); onSave(formData, dealer?.id); onClose(); }} className="space-y-6">
+        <form onSubmit={handleSubmit} className="space-y-6">
             <div className="grid grid-cols-1 sm:grid-cols-2 gap-4">
                 <div><label className={labelClass}>Login ID</label><input name="id" value={formData.id} onChange={handleChange} className={inputClass} disabled={!!dealer} required /></div>
                 <div><label className={labelClass}>Display Name</label><input name="name" value={formData.name} onChange={handleChange} className={inputClass} required /></div>
@@ -972,8 +1504,11 @@ const DealerForm: React.FC<{ dealer?: Dealer; onSave: (d: Dealer, originalId?: s
                     <div><label className={labelClass}>1D Close</label><input type="number" step="0.1" name="prizeRates.oneDigitClose" value={formData.prizeRates?.oneDigitClose ?? 90} onChange={handleChange} className={inputClass} /></div>
                 </div>
             </div>
-            <button type="submit" className="w-full bg-red-600 hover:bg-red-500 text-white font-black py-4 rounded-2xl transition-all uppercase tracking-widest text-xs shadow-xl shadow-red-900/20">
-                {dealer ? 'Sync Profile' : 'Authorize Dealer'}
+            {error && (
+                <div className="p-3 rounded-xl bg-red-500/10 border border-red-500/20 text-red-400 text-xs font-bold">{error}</div>
+            )}
+            <button type="submit" disabled={isSaving} className="w-full bg-red-600 hover:bg-red-500 disabled:opacity-50 text-white font-black py-4 rounded-2xl transition-all uppercase tracking-widest text-xs shadow-xl shadow-red-900/20">
+                {isSaving ? 'Saving...' : dealer ? 'Sync Profile' : 'Authorize Dealer'}
             </button>
         </form>
     );
@@ -984,6 +1519,8 @@ const UserForm: React.FC<{ user?: User; onSave: (u: User, originalId?: string) =
         id: '', name: '', password: '', commissionRate: 5,
         prizeRates: { oneDigitOpen: 80, oneDigitClose: 80, twoDigit: 800 }
     });
+    const [error, setError] = useState<string | null>(null);
+    const [isSaving, setIsSaving] = useState(false);
 
     const handleChange = (e: React.ChangeEvent<HTMLInputElement>) => {
         const { name, value, type } = e.target;
@@ -995,11 +1532,25 @@ const UserForm: React.FC<{ user?: User; onSave: (u: User, originalId?: string) =
         }
     };
 
+    const handleSubmit = async (e: React.FormEvent) => {
+        e.preventDefault();
+        setError(null);
+        setIsSaving(true);
+        try {
+            await onSave(formData, user?.id);
+            onClose();
+        } catch (err: any) {
+            setError(err?.message || 'Failed to update user profile.');
+        } finally {
+            setIsSaving(false);
+        }
+    };
+
     const inputClass = "w-full bg-slate-950/50 border border-white/5 rounded-2xl p-4 text-white text-sm outline-none";
     const labelClass = "block text-[10px] font-black text-slate-500 uppercase tracking-widest mb-2 ml-1";
 
     return (
-        <form onSubmit={(e) => { e.preventDefault(); onSave(formData, user?.id); onClose(); }} className="space-y-6">
+        <form onSubmit={handleSubmit} className="space-y-6">
             <div className="grid grid-cols-1 sm:grid-cols-2 gap-4">
                 <div><label className={labelClass}>User ID</label><input name="id" value={formData.id} className={inputClass} disabled /></div>
                 <div><label className={labelClass}>Name</label><input name="name" value={formData.name} onChange={handleChange} className={inputClass} /></div>
@@ -1013,7 +1564,12 @@ const UserForm: React.FC<{ user?: User; onSave: (u: User, originalId?: string) =
                     <div><label className={labelClass}>1D Close</label><input type="number" step="0.1" name="prizeRates.oneDigitClose" value={formData.prizeRates?.oneDigitClose ?? 80} onChange={handleChange} className={inputClass} /></div>
                 </div>
             </div>
-            <button type="submit" className="w-full bg-red-600 hover:bg-red-500 text-white font-black py-4 rounded-2xl transition-all uppercase tracking-widest text-xs">Commit Updates</button>
+            {error && (
+                <div className="p-3 rounded-xl bg-red-500/10 border border-red-500/20 text-red-400 text-xs font-bold">{error}</div>
+            )}
+            <button type="submit" disabled={isSaving} className="w-full bg-red-600 hover:bg-red-500 disabled:opacity-50 text-white font-black py-4 rounded-2xl transition-all uppercase tracking-widest text-xs">
+                {isSaving ? 'Saving...' : 'Commit Updates'}
+            </button>
         </form>
     );
 };

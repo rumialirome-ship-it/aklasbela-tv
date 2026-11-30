@@ -240,11 +240,23 @@ const AppContent: React.FC = () => {
                                 admin={account as Admin} dealers={dealers} 
                                 onSaveDealer={async (d, o) => { const url = o ? `/api/admin/dealers/${o}` : '/api/admin/dealers'; await fetchWithAuth(url, { method: o ? 'PUT' : 'POST', body: JSON.stringify(d) }); fetchPrivateData(); }} 
                                 users={users} setUsers={setUsers} games={games} bets={bets} 
-                                declareWinner={async (id, num) => { 
-                                    await fetchWithAuth(`/api/admin/games/${id}/declare-winner`, { method: 'POST', body: JSON.stringify({ winningNumber: num }) }); 
-                                    await Promise.all([fetchPublicData(), fetchPrivateData()]); 
+                                runAutoDraw={async (id: string) => {
+                                    const res = await fetchWithAuth(`/api/admin/games/${id}/auto-draw`, { method: 'POST' });
+                                    const data = await res.json();
+                                    if (!res.ok) throw new Error(data.message || 'Automated draw failed.');
+                                    await Promise.all([fetchPublicData(), fetchPrivateData()]);
+                                    return data;
                                 }}
-                                updateWinner={async (id, num) => { await fetchWithAuth(`/api/admin/games/${id}/update-winner`, { method: 'PUT', body: JSON.stringify({ newWinningNumber: num }) }); fetchPublicData(); fetchPrivateData(); }}
+                                closeMarket={async (id: string) => {
+                                    const res = await fetchWithAuth(`/api/admin/games/${id}/close-market`, { method: 'POST' });
+                                    if (!res.ok) { const d = await res.json(); throw new Error(d.message || 'Close failed.'); }
+                                    await Promise.all([fetchPublicData(), fetchPrivateData()]);
+                                }}
+                                reopenMarket={async (id: string) => {
+                                    const res = await fetchWithAuth(`/api/admin/games/${id}/reopen-market`, { method: 'POST' });
+                                    if (!res.ok) { const d = await res.json(); throw new Error(d.message || 'Reopen failed.'); }
+                                    await Promise.all([fetchPublicData(), fetchPrivateData()]);
+                                }}
                                 approvePayouts={async (id) => { await fetchWithAuth(`/api/admin/games/${id}/approve-payouts`, { method: 'POST' }); fetchPublicData(); fetchPrivateData(); }}
                                 toggleGameVisibility={async (id) => { await fetchWithAuth(`/api/admin/games/${id}/toggle-visibility`, { method: 'PUT' }); fetchPublicData(); }}
                                 topUpDealerWallet={async (id, amt) => { await fetchWithAuth('/api/admin/topup/dealer', { method: 'POST', body: JSON.stringify({ dealerId: id, amount: amt }) }); fetchPrivateData(); }}

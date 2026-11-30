@@ -55,8 +55,8 @@ export const AuthProvider: React.FC<{ children: React.ReactNode }> = ({ children
         
         const response = await fetch(url, { ...options, headers });
         
-        // Only force logout on authentication failure
-        if (response.status === 401 || response.status === 403) { 
+        // Only force logout on authentication/token failure (401)
+        if (response.status === 401) { 
             logout(); 
             throw new Error('Session expired'); 
         }

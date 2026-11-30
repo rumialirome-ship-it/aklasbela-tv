@@ -303,7 +303,7 @@ const MoreOptionsDropdown: React.FC<{
                     <button onClick={() => { onToggleStatus(); setIsOpen(false); }} className={`${btnClass} ${user.isRestricted ? 'text-green-400' : 'text-amber-400'}`}>
                         {user.isRestricted ? 'Unblock Access' : 'Restrict Access'}
                     </button>
-                    <button onClick={() => { if(window.confirm(`Permanently delete ${user.name}? This cannot be undone.`)) onDelete(); setIsOpen(false); }} className={`${btnClass} text-red-500 hover:bg-red-950/30`}>Delete Account</button>
+                    <button onClick={() => { onDelete(); setIsOpen(false); }} className={`${btnClass} text-red-500 hover:bg-red-950/30`}>Delete Account</button>
                 </div>
             )}
         </div>
@@ -333,6 +333,8 @@ const DealerPanel: React.FC<DealerPanelProps> = ({ dealer, users, onSaveUser, on
   const [viewingUserLedgerFor, setViewingUserLedgerFor] = useState<User | null>(null);
   const [searchQuery, setSearchQuery] = useState('');
   const [toast, setToast] = useState<{ msg: string; type: 'success' | 'error' } | null>(null);
+  const [userPendingDelete, setUserPendingDelete] = useState<User | null>(null);
+  const [isDeletingUser, setIsDeletingUser] = useState(false);
 
   const safeUsers = useMemo(() => Array.isArray(users) ? users : [], [users]);
   const safeDealer = dealer || { id: '', name: '', prizeRates: {}, ledger: [] };
@@ -428,7 +430,7 @@ const DealerPanel: React.FC<DealerPanelProps> = ({ dealer, users, onSaveUser, on
                                         onEdit={() => { setSelectedUser(user); setIsUserModalOpen(true); }} 
                                         onLedger={() => setViewingUserLedgerFor(user)} 
                                         onToggleStatus={() => { toggleAccountRestriction(user.id, 'user'); showToast("Status updated.", "success"); }} 
-                                        onDelete={async () => { try { await onDeleteUser(user.id); showToast("Account deleted successfully.", "success"); } catch(e) { showToast("Error deleting account.", "error"); } }}
+                                        onDelete={() => setUserPendingDelete(user)}
                                     />
                                 </td>
                             </tr>
@@ -448,7 +450,7 @@ const DealerPanel: React.FC<DealerPanelProps> = ({ dealer, users, onSaveUser, on
         </div>
       )}
 
-      {activeTab === 'terminal' && <div className="animate-fade-in"><BettingTerminalView users={safeUsers} games={games} placeBetAsDealer={placeBetAsDealer} /></div>}
+      {activeTab === 'terminal' && <div className="animate-fade-in"><BettingTerminalView users={safeUsers} games={games} placeBetAsDealer={placeBetAsDealer} showToast={showToast} /></div>}
       {activeTab === 'wallet' && <div className="animate-fade-in"><WalletView dealer={safeDealer as Dealer} /></div>}
       {activeTab === 'history' && <div className="animate-fade-in"><BetHistoryView bets={bets} games={games} users={safeUsers} /></div>}
 
@@ -469,6 +471,37 @@ const DealerPanel: React.FC<DealerPanelProps> = ({ dealer, users, onSaveUser, on
             <LedgerTable entries={viewingUserLedgerFor.ledger} />
         </Modal>
       )}
+
+      <Modal isOpen={!!userPendingDelete} onClose={() => { if (!isDeletingUser) setUserPendingDelete(null); }} title="Confirm Account Deletion" themeColor="red">
+          <div className="space-y-5">
+              <p className="text-sm text-slate-300">
+                  Permanently delete <strong className="text-white">{userPendingDelete?.name}</strong> ({userPendingDelete?.id})? All bet history and ledger records for this account will be removed.
+              </p>
+              <div className="flex gap-3 pt-2">
+                  <button type="button" disabled={isDeletingUser} onClick={() => setUserPendingDelete(null)} className="flex-1 bg-slate-700 hover:bg-slate-600 text-white font-bold py-2.5 rounded-lg text-xs uppercase tracking-widest">Cancel</button>
+                  <button
+                      type="button"
+                      disabled={isDeletingUser}
+                      onClick={async () => {
+                          if (!userPendingDelete) return;
+                          setIsDeletingUser(true);
+                          try {
+                              await onDeleteUser(userPendingDelete.id);
+                              showToast("Account deleted successfully.", "success");
+                              setUserPendingDelete(null);
+                          } catch (e: any) {
+                              showToast(e?.message || "Error deleting account.", "error");
+                          } finally {
+                              setIsDeletingUser(false);
+                          }
+                      }}
+                      className="flex-1 bg-red-600 hover:bg-red-500 disabled:opacity-50 text-white font-black py-2.5 rounded-lg text-xs uppercase tracking-widest"
+                  >
+                      {isDeletingUser ? 'Deleting...' : 'Delete Account'}
+                  </button>
+              </div>
+          </div>
+      </Modal>
     </div>
   );
 };
@@ -494,18 +527,28 @@ const WalletView: React.FC<{ dealer: Dealer }> = ({ dealer }) => {
 
 const OpenGameOption: React.FC<{ game: Game }> = ({ game }) => {
     const { status, text } = useCountdown(game.drawTime);
-    if (status !== 'OPEN') return null;
+    if (status !== 'OPEN' || game.isMarketOpen === false) return null;
     return <option value={game.id}>{game.name} (Draw: {formatTime12h(game.drawTime)} - Closes in: {text})</option>;
 };
 
-const BettingTerminalView: React.FC<{ users: User[]; games: Game[]; placeBetAsDealer: (details: any) => Promise<void> }> = ({ users, games, placeBetAsDealer }) => {
+const BettingTerminalView: React.FC<{ users: User[]; games: Game[]; placeBetAsDealer: (details: any) => Promise<void>; showToast: (msg: string, type: 'success' | 'error') => void }> = ({ users, games, placeBetAsDealer, showToast }) => {
     const [selectedUserId, setSelectedUserId] = useState('');
     const [selectedGameId, setSelectedGameId] = useState('');
     const [bulkInput, setBulkInput] = useState('');
     const [isLoading, setIsLoading] = useState(false);
 
+    useEffect(() => {
+        if (!selectedGameId) return;
+        const selected = games.find(g => g.id === selectedGameId);
+        if (!selected || selected.isMarketOpen === false) {
+            setSelectedGameId('');
+        }
+    }, [games, selectedGameId]);
+
     const handleProcessBets = async () => {
         if (!selectedUserId || !selectedGameId || !bulkInput) return;
+        const selectedGame = games.find(g => g.id === selectedGameId);
+        const subType = selectedGame?.name === 'AKC' ? SubGameType.OneDigitClose : SubGameType.TwoDigit;
         setIsLoading(true);
         try {
             const lines = bulkInput.split('\n').filter(l => l.trim());
@@ -517,15 +560,18 @@ const BettingTerminalView: React.FC<{ users: User[]; games: Game[]; placeBetAsDe
                 const numbersPart = line.substring(0, stakeMatch!.index).trim();
                 const numbers = numbersPart.split(/[-.,\s]+/).filter(n => n.length > 0);
                 if (numbers.length > 0) {
-                    betGroups.push({ subGameType: SubGameType.TwoDigit, numbers, amountPerNumber: stake });
+                    betGroups.push({ subGameType: subType, numbers, amountPerNumber: stake });
                 }
             });
-            if (betGroups.length === 0) { alert("Invalid Format: use '14, 25 rs100'"); setIsLoading(false); return; }
+            if (betGroups.length === 0) {
+                showToast(selectedGame?.name === 'AKC' ? "Invalid Format: use '4, 7 rs100'" : "Invalid Format: use '14, 25 rs100'", "error");
+                return;
+            }
             await placeBetAsDealer({ userId: selectedUserId, gameId: selectedGameId, betGroups });
             setBulkInput('');
-            alert("Bets confirmed successfully!");
+            showToast("Bets confirmed successfully!", "success");
         } catch (error: any) {
-            alert(error.message || "Terminal processing error.");
+            showToast(error.message || "Terminal processing error.", "error");
         } finally {
             setIsLoading(false);
         }
