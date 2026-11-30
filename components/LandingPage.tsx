@@ -15,8 +15,9 @@ const formatTime12h = (time24: string) => {
 
 const GameDisplayCard: React.FC<{ game: Game; onClick: () => void }> = ({ game, onClick }) => {
     const { status, text: countdownText } = useCountdown(game.drawTime);
-    const hasFinalWinner = !!game.winningNumber && !game.winningNumber.endsWith('_');
-    const isPartialAK = !!game.winningNumber && game.winningNumber.endsWith('_');
+    const isRefunded = game.drawStatus === 'NO_RESULT_REFUNDED';
+    const hasFinalWinner = !isRefunded && !!game.winningNumber && !game.winningNumber.endsWith('_');
+    const isPartialAK = !isRefunded && !!game.winningNumber && game.winningNumber.endsWith('_');
     const isMarketClosedForDisplay = !game.isMarketOpen;
     const logo = getDynamicLogo(game.name);
 
@@ -37,7 +38,12 @@ const GameDisplayCard: React.FC<{ game: Game; onClick: () => void }> = ({ game, 
                 <p className="text-slate-500 text-xs font-semibold tracking-widest uppercase">Draw @ {formatTime12h(game.drawTime)}</p>
                 
                 <div className={`text-center w-full p-3 mt-5 rounded-xl bg-slate-950/50 border border-white/5 min-h-[90px] flex flex-col justify-center transition-all duration-500 group-hover:bg-slate-950/80`}>
-                    {hasFinalWinner ? (
+                    {isRefunded ? (
+                        <>
+                            <div className="text-[9px] uppercase tracking-[0.3em] text-sky-400 font-black mb-1">NO RESULT</div>
+                            <div className="text-lg font-black text-sky-300 uppercase">STAKE REFUNDED</div>
+                        </>
+                    ) : hasFinalWinner ? (
                         <>
                             <div className="text-[9px] uppercase tracking-[0.4em] text-emerald-400 font-black mb-1">WINNING NUMBER</div>
                             <div className="text-4xl md:text-5xl font-mono font-black text-white gold-shimmer">
@@ -69,7 +75,7 @@ const GameDisplayCard: React.FC<{ game: Game; onClick: () => void }> = ({ game, 
                     )}
                 </div>
 
-                {(game.winnerPool ?? 0) > 0 && (
+                {(game.winnerPool ?? 0) > 0 && !isRefunded && (
                     <div className="w-full mt-3 px-3 py-1.5 rounded-xl bg-emerald-500/10 border border-emerald-500/20 flex items-center justify-between text-[9px] font-mono">
                         <span className="text-emerald-400 font-black uppercase">90% Pool</span>
                         <span className="text-white font-bold">PKR {(game.winnerPool || 0).toLocaleString()}</span>

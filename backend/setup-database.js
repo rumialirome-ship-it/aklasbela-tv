@@ -68,7 +68,8 @@ function main() {
                 winningNumber TEXT,
                 payoutsApproved INTEGER DEFAULT 0,
                 isVisible INTEGER DEFAULT 1,
-                isManuallyClosed INTEGER NOT NULL DEFAULT 0
+                isManuallyClosed INTEGER NOT NULL DEFAULT 0,
+                drawStatus TEXT NOT NULL DEFAULT 'PENDING'
             );
             CREATE TABLE bets (
                 id TEXT PRIMARY KEY,
@@ -131,6 +132,7 @@ function main() {
                 winnerPoolAmount REAL NOT NULL,
                 totalPaidOut REAL NOT NULL,
                 unclaimedRetained REAL NOT NULL DEFAULT 0,
+                refundedAmount REAL NOT NULL DEFAULT 0,
                 winnersCount INTEGER NOT NULL DEFAULT 0,
                 status TEXT NOT NULL DEFAULT 'SETTLED',
                 verifiedBy TEXT,
@@ -172,9 +174,22 @@ function main() {
                 totalPaidOut REAL NOT NULL DEFAULT 0,
                 unclaimedRetained REAL NOT NULL DEFAULT 0,
                 winnersCount INTEGER NOT NULL DEFAULT 0,
+                secondWalletBalance REAL DEFAULT 0,
+                availablePayoutPool REAL DEFAULT 0,
+                solventCandidatesCount INTEGER DEFAULT 0,
+                maxEligibleClients INTEGER DEFAULT 0,
+                eligibleCandidatesCount INTEGER DEFAULT 0,
+                totalCandidatesCount INTEGER DEFAULT 0,
+                candidateDigest TEXT,
+                selectedRequiredPayout REAL DEFAULT 0,
+                policyOutcome TEXT DEFAULT 'SETTLED',
                 settlementId TEXT,
                 generatedAt TEXT NOT NULL,
                 UNIQUE(gameId, cycleKey, drawStage)
+            );
+            CREATE TABLE system_meta (
+                key TEXT PRIMARY KEY,
+                value TEXT NOT NULL
             );
             CREATE INDEX idx_ledgers_accountId ON ledgers(accountId);
             CREATE INDEX idx_bets_userId ON bets(userId);

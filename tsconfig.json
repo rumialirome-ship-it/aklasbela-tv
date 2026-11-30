@@ -16,6 +16,6 @@
     "noEmit": true,
     "jsx": "react-jsx"
   },
-  "include": ["."],
-  "references": [{ "path": "./tsconfig.node.json" }]
+  "include": ["index.tsx", "App.tsx", "types.ts", "constants.tsx", "components", "hooks"],
+  "exclude": ["node_modules", "dist", "backend", "vite.config.ts"]
 }

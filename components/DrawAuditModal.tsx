@@ -3,7 +3,9 @@ import { DrawAudit } from '../types';
 import { Icons } from '../constants';
 
 export async function verifyDrawAuditProof(audit: DrawAudit): Promise<{ verified: boolean; computedHash: string; source: 'browser' | 'server' }> {
-    const payload = `${audit.gameId}|${audit.cycleKey}|${audit.drawStage}|${audit.drawSeed}|${audit.winningNumber}|${audit.betsDigest}|${audit.generatedAt}`;
+    const payload = audit.candidateDigest
+        ? `${audit.gameId}|${audit.cycleKey}|${audit.drawStage}|${audit.drawSeed}|${audit.winningNumber}|${audit.betsDigest}|${audit.candidateDigest}|${Math.round((Number(audit.availablePayoutPool) || 0) * 100) / 100}|${audit.generatedAt}`
+        : `${audit.gameId}|${audit.cycleKey}|${audit.drawStage}|${audit.drawSeed}|${audit.winningNumber}|${audit.betsDigest}|${audit.generatedAt}`;
     if (typeof window !== 'undefined' && window.crypto && window.crypto.subtle) {
         const encoded = new TextEncoder().encode(payload);
         const hashBuffer = await window.crypto.subtle.digest('SHA-256', encoded);
@@ -126,7 +128,7 @@ const DrawAuditModal: React.FC<DrawAuditModalProps> = ({ isOpen, onClose }) => {
 
                 <div className="p-6 sm:p-8 overflow-y-auto no-scrollbar space-y-4">
                     <div className="p-4 rounded-2xl bg-slate-950/70 border border-white/5 text-[11px] text-slate-400 leading-relaxed">
-                        Winning numbers are independently generated via server CSPRNG after booking closes, hashed together with participating bets&apos; SHA-256 digest and timestamp (<code className="text-amber-400">gameId|cycleKey|drawStage|drawSeed|winningNumber|betsDigest|generatedAt</code>), and locked against manual editing. Every settlement retains <strong className="text-amber-400">10%</strong> commission and distributes <strong className="text-emerald-400">90%</strong> proportionally across all matching winners.
+                        After booking closes, every possible number is evaluated against all bets and predefined prize rates. Only numbers whose total payout fits within the <strong className="text-sky-400">90% Winner Pool</strong> and available <strong className="text-amber-400">Second Wallet</strong> balance (keeping <strong className="text-amber-400">10%</strong> platform commission intact) qualify. Among qualified numbers, the system selects uniformly via server CSPRNG from the tier maximizing eligible winning clients, or issues a <strong className="text-sky-400">No-Result 100% Refund</strong> if none fit. Every draw is sealed with a SHA-256 bets &amp; candidate-solvency digest.
                     </div>
 
                     {error && (
@@ -147,18 +149,25 @@ const DrawAuditModal: React.FC<DrawAuditModalProps> = ({ isOpen, onClose }) => {
                         <div className="space-y-4">
                             {filteredAudits.map(audit => {
                                 const ver = verificationMap[audit.id];
+                                const isNoResultRefund = audit.drawStage === 'NO_RESULT_REFUND' || audit.policyOutcome === 'NO_RESULT_REFUNDED';
                                 return (
                                     <div key={audit.id} className="bg-slate-950/60 border border-white/10 rounded-2xl p-5 space-y-4">
                                         <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-3">
                                             <div className="flex flex-wrap items-center gap-3">
                                                 <span className="text-lg font-black text-white russo uppercase">{audit.gameName}</span>
-                                                <span className="px-3 py-1 rounded-lg bg-amber-500/10 border border-amber-500/30 text-amber-400 font-black russo text-lg">
-                                                    #{audit.winningNumber}
+                                                <span className={`px-3 py-1 rounded-lg font-black russo text-lg border ${
+                                                    isNoResultRefund
+                                                        ? 'bg-sky-500/10 border-sky-500/30 text-sky-400'
+                                                        : 'bg-amber-500/10 border-amber-500/30 text-amber-400'
+                                                }`}>
+                                                    {isNoResultRefund ? 'NO RESULT' : `#${audit.winningNumber}`}
                                                 </span>
                                                 <span className={`px-2.5 py-0.5 rounded-full text-[9px] font-black uppercase border ${
-                                                    audit.drawStage === 'FINAL'
-                                                        ? 'bg-emerald-500/10 border-emerald-500/20 text-emerald-400'
-                                                        : 'bg-purple-500/10 border-purple-500/20 text-purple-400'
+                                                    isNoResultRefund
+                                                        ? 'bg-sky-500/10 border-sky-500/20 text-sky-400'
+                                                        : audit.drawStage === 'FINAL'
+                                                            ? 'bg-emerald-500/10 border-emerald-500/20 text-emerald-400'
+                                                            : 'bg-purple-500/10 border-purple-500/20 text-purple-400'
                                                 }`}>
                                                     {audit.drawStage}
                                                 </span>
@@ -205,8 +214,10 @@ const DrawAuditModal: React.FC<DrawAuditModalProps> = ({ isOpen, onClose }) => {
                                                 <p className="text-sky-400 font-bold">PKR {audit.winnerPoolAmount.toLocaleString()}</p>
                                             </div>
                                             <div>
-                                                <p className="text-[9px] text-slate-500 uppercase">Paid Out</p>
-                                                <p className="text-emerald-400 font-bold">PKR {audit.totalPaidOut.toLocaleString()}</p>
+                                                <p className="text-[9px] text-slate-500 uppercase">{isNoResultRefund ? 'Refunded' : 'Paid Out'}</p>
+                                                <p className={`${isNoResultRefund ? 'text-sky-400' : 'text-emerald-400'} font-bold`}>
+                                                    PKR {(isNoResultRefund ? audit.totalCollection : audit.totalPaidOut).toLocaleString()}
+                                                </p>
                                             </div>
                                             <div>
                                                 <p className="text-[9px] text-slate-500 uppercase">Winners</p>
@@ -214,7 +225,32 @@ const DrawAuditModal: React.FC<DrawAuditModalProps> = ({ isOpen, onClose }) => {
                                             </div>
                                         </div>
 
-                                        <div className="grid grid-cols-1 md:grid-cols-3 gap-2 text-[10px] font-mono text-slate-400">
+                                        {audit.candidateDigest && (
+                                            <div className="grid grid-cols-2 sm:grid-cols-5 gap-2 text-[10px] font-mono bg-slate-900/40 p-3 rounded-xl border border-white/5">
+                                                <div>
+                                                    <p className="text-[8px] text-slate-500 uppercase">2nd Wallet Bal</p>
+                                                    <p className="text-amber-300 font-bold">PKR {(audit.secondWalletBalance ?? 0).toLocaleString()}</p>
+                                                </div>
+                                                <div>
+                                                    <p className="text-[8px] text-slate-500 uppercase">90% Cap Pool</p>
+                                                    <p className="text-sky-300 font-bold">PKR {(audit.availablePayoutPool ?? 0).toLocaleString()}</p>
+                                                </div>
+                                                <div>
+                                                    <p className="text-[8px] text-slate-500 uppercase">Solvent Numbers</p>
+                                                    <p className="text-sky-300 font-bold">{audit.solventCandidatesCount ?? audit.eligibleCandidatesCount ?? 0} / {audit.totalCandidatesCount ?? 0}</p>
+                                                </div>
+                                                <div>
+                                                    <p className="text-[8px] text-slate-500 uppercase">Max-Winner Fair Pool</p>
+                                                    <p className="text-emerald-300 font-bold">{audit.eligibleCandidatesCount ?? 0} ({audit.maxEligibleClients ?? 0} clients)</p>
+                                                </div>
+                                                <div>
+                                                    <p className="text-[8px] text-slate-500 uppercase">Selected Req Payout</p>
+                                                    <p className="text-white font-bold">PKR {(audit.selectedRequiredPayout ?? 0).toLocaleString()}</p>
+                                                </div>
+                                            </div>
+                                        )}
+
+                                        <div className={`grid grid-cols-1 ${audit.candidateDigest ? 'md:grid-cols-2 lg:grid-cols-4' : 'md:grid-cols-3'} gap-2 text-[10px] font-mono text-slate-400`}>
                                             <div className="bg-slate-900/50 p-2.5 rounded-xl border border-white/5 overflow-hidden">
                                                 <span className="text-slate-500 block uppercase text-[8px]">Draw Seed</span>
                                                 <span className="text-slate-200 break-all">{audit.drawSeed}</span>
@@ -223,6 +259,12 @@ const DrawAuditModal: React.FC<DrawAuditModalProps> = ({ isOpen, onClose }) => {
                                                 <span className="text-slate-500 block uppercase text-[8px]">Bets SHA-256 Digest</span>
                                                 <span className="text-slate-200 break-all">{audit.betsDigest}</span>
                                             </div>
+                                            {audit.candidateDigest && (
+                                                <div className="bg-slate-900/50 p-2.5 rounded-xl border border-white/5 overflow-hidden">
+                                                    <span className="text-slate-500 block uppercase text-[8px]">Solvency SHA-256 Digest</span>
+                                                    <span className="text-sky-300 break-all">{audit.candidateDigest}</span>
+                                                </div>
+                                            )}
                                             <div className="bg-slate-900/50 p-2.5 rounded-xl border border-white/5 overflow-hidden">
                                                 <span className="text-slate-500 block uppercase text-[8px]">Draw Proof Hash</span>
                                                 <span className="text-emerald-400 break-all">{audit.proofHash}</span>

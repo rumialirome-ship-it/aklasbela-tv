@@ -6,7 +6,14 @@ import { useCountdown } from '../hooks/useCountdown';
 import { useAuth } from '../hooks/useAuth';
 import DrawAuditModal from './DrawAuditModal';
 
-const getTodayDateString = () => new Date().toISOString().split('T')[0];
+const toLocalDateString = (d: Date = new Date()) => {
+    const y = d.getFullYear();
+    const m = String(d.getMonth() + 1).padStart(2, '0');
+    const day = String(d.getDate()).padStart(2, '0');
+    return `${y}-${m}-${day}`;
+};
+
+const getTodayDateString = () => toLocalDateString(new Date());
 
 const formatTime12h = (time24: string | undefined) => {
     if (!time24 || typeof time24 !== 'string' || !time24.includes(':')) return '--:--';
@@ -16,6 +23,12 @@ const formatTime12h = (time24: string | undefined) => {
     return `${String(hours12).padStart(2, '0')}:${String(minutes).padStart(2, '0')} ${ampm}`;
 };
 
+const ACCENT_LINE_MAP: Record<string, string> = {
+    'text-amber-500': 'via-amber-500/30',
+    'text-cyan-400': 'via-cyan-400/30',
+    'text-emerald-400': 'via-emerald-400/30',
+};
+
 const StatCard: React.FC<{ title: string; value: string | number; icon: React.ReactNode; color: string }> = ({ title, value, icon, color }) => (
     <div className="relative overflow-hidden bg-slate-900/60 border border-white/5 rounded-2xl p-4 sm:p-5 group transition-all duration-500 hover:border-white/10 hover:bg-slate-900/80 shadow-2xl">
         <div className={`absolute top-0 right-0 p-3 opacity-10 group-hover:opacity-20 transition-opacity ${color}`}>
@@ -23,7 +36,7 @@ const StatCard: React.FC<{ title: string; value: string | number; icon: React.Re
         </div>
         <p className="text-[9px] sm:text-[10px] font-black text-slate-500 uppercase tracking-[0.2em] mb-1">{title}</p>
         <p className={`text-xl sm:text-2xl font-black russo tracking-tighter ${color} drop-shadow-sm truncate`}>{value}</p>
-        <div className={`absolute bottom-0 left-0 h-1 w-0 group-hover:w-full transition-all duration-700 bg-gradient-to-r from-transparent via-${color.split('-')[1]}-500/30 to-transparent`}></div>
+        <div className={`absolute bottom-0 left-0 h-1 w-0 group-hover:w-full transition-all duration-700 bg-gradient-to-r from-transparent ${ACCENT_LINE_MAP[color] || 'via-amber-500/30'} to-transparent`}></div>
     </div>
 );
 
@@ -42,17 +55,18 @@ const ActivityTab: React.FC<{ active: boolean; onClick: () => void; label: strin
 
 const GameCard: React.FC<{ game: Game; onPlay: (game: Game) => void; isRestricted: boolean; }> = ({ game, onPlay, isRestricted }) => {
     const { status, text: countdownText } = useCountdown(game.drawTime);
-    const hasFinalWinner = !!game.winningNumber && !game.winningNumber.endsWith('_');
-    const isPartialAK = !!game.winningNumber && game.winningNumber.endsWith('_');
+    const isRefunded = game.drawStatus === 'NO_RESULT_REFUNDED';
+    const hasFinalWinner = !isRefunded && !!game.winningNumber && !game.winningNumber.endsWith('_');
+    const isPartialAK = !isRefunded && !!game.winningNumber && game.winningNumber.endsWith('_');
     
-    // STRICT UI CHECK: Game is only playable if market status is OPEN, backend hasn't closed it, user not restricted, and no final winner declared.
+    // STRICT UI CHECK: Game is only playable if market status is OPEN, backend hasn't closed it, user not restricted, and no final winner/refund declared.
     const isMarketOpen = status === 'OPEN' && game.isMarketOpen !== false;
-    const canPlay = !isRestricted && !hasFinalWinner && !isPartialAK && isMarketOpen;
+    const canPlay = !isRestricted && !hasFinalWinner && !isPartialAK && !isRefunded && isMarketOpen;
     
     const logo = getDynamicLogo(game.name);
 
     return (
-        <div className={`group relative flex flex-col bg-slate-900/40 rounded-3xl border border-white/5 transition-all duration-500 overflow-hidden ${!canPlay && !hasFinalWinner ? 'opacity-70 grayscale-[0.3]' : 'hover:border-amber-500/30 hover:bg-slate-900/60 hover:-translate-y-1'}`}>
+        <div className={`group relative flex flex-col bg-slate-900/40 rounded-3xl border border-white/5 transition-all duration-500 overflow-hidden ${!canPlay && !hasFinalWinner && !isRefunded ? 'opacity-70 grayscale-[0.3]' : 'hover:border-amber-500/30 hover:bg-slate-900/60 hover:-translate-y-1'}`}>
             <div className="absolute top-0 left-0 w-full h-24 sm:h-32 bg-gradient-to-b from-white/5 to-transparent pointer-events-none"></div>
             
             <div className="p-5 sm:p-6 relative z-10 h-full flex flex-col">
@@ -69,7 +83,12 @@ const GameCard: React.FC<{ game: Game; onPlay: (game: Game) => void; isRestricte
 
                 <div className="space-y-4 flex-grow flex flex-col justify-end">
                     <div className="bg-slate-950/60 rounded-2xl p-3 sm:p-4 border border-white/5 text-center min-h-[80px] sm:min-h-[90px] flex flex-col justify-center">
-                        {hasFinalWinner ? (
+                        {isRefunded ? (
+                            <>
+                                <span className="text-[8px] sm:text-[9px] font-black text-sky-400 uppercase tracking-[0.25em] mb-1">No Result · Refund Policy</span>
+                                <span className="text-lg sm:text-xl font-black text-sky-300 russo uppercase">100% Refunded</span>
+                            </>
+                        ) : hasFinalWinner ? (
                             <>
                                 <span className="text-[8px] sm:text-[9px] font-black text-emerald-500 uppercase tracking-[0.3em] mb-1">Final Outcome</span>
                                 <span className="text-3xl sm:text-4xl font-black text-white russo gold-shimmer">{game.winningNumber}</span>
@@ -94,7 +113,7 @@ const GameCard: React.FC<{ game: Game; onPlay: (game: Game) => void; isRestricte
                         )}
                     </div>
 
-                    {(game.winnerPool ?? 0) > 0 && (
+                    {(game.winnerPool ?? 0) > 0 && !isRefunded && (
                         <div className="flex items-center justify-between px-3 py-1.5 rounded-xl bg-emerald-500/10 border border-emerald-500/20 text-[9px] font-mono">
                             <span className="text-emerald-400 uppercase font-black tracking-wider">90% Winner Pool</span>
                             <span className="text-white font-bold">PKR {(game.winnerPool || 0).toLocaleString()}</span>
@@ -105,14 +124,16 @@ const GameCard: React.FC<{ game: Game; onPlay: (game: Game) => void; isRestricte
                         onClick={() => onPlay(game)} 
                         disabled={!canPlay}
                         className={`w-full py-3.5 sm:py-4 rounded-2xl font-black text-[10px] sm:text-[11px] uppercase tracking-[0.2em] transition-all duration-300 transform active:scale-95 ${
-                            hasFinalWinner 
+                            isRefunded
+                            ? 'bg-sky-500/10 text-sky-400 border border-sky-500/30 cursor-default'
+                            : hasFinalWinner 
                             ? 'bg-emerald-500/10 text-emerald-400 border border-emerald-500/30 cursor-default'
                             : canPlay 
                             ? 'bg-amber-500 text-slate-950 shadow-lg shadow-amber-500/10 hover:bg-amber-400' 
                             : 'bg-slate-800 text-slate-600 cursor-not-allowed border border-white/5'
                         }`}
                     >
-                        {hasFinalWinner ? 'Result Declared' : isMarketOpen ? 'Play Game' : 'Closed'}
+                        {isRefunded ? 'Stake Refunded' : hasFinalWinner ? 'Result Declared' : isMarketOpen ? 'Play Game' : 'Closed'}
                     </button>
                 </div>
             </div>
@@ -336,17 +357,17 @@ const ActivityCenter: React.FC<{ bets: Bet[]; games: Game[]; user: User }> = ({ 
     const filteredData = useMemo(() => {
         if (activeTab === 'history') {
             return (bets || []).filter(b => {
-                const bDate = b.timestamp.toISOString().split('T')[0];
+                const bDate = toLocalDateString(new Date(b.timestamp));
                 const game = games.find(g => g.id === b.gameId);
                 const matchesDate = (!dateRange.start || bDate >= dateRange.start) && (!dateRange.end || bDate <= dateRange.end);
                 const matchesSearch = !search || (game?.name || '').toLowerCase().includes(search.toLowerCase()) || (b.subGameType || '').toLowerCase().includes(search.toLowerCase());
                 return matchesDate && matchesSearch;
-            }).sort((a, b) => b.timestamp.getTime() - a.timestamp.getTime());
+            }).sort((a, b) => new Date(b.timestamp).getTime() - new Date(a.timestamp).getTime());
         } else {
             return (user.ledger || []).filter(e => {
-                const eDate = e.timestamp.toISOString().split('T')[0];
+                const eDate = toLocalDateString(new Date(e.timestamp));
                 return (!dateRange.start || eDate >= dateRange.start) && (!dateRange.end || eDate <= dateRange.end);
-            }).sort((a, b) => b.timestamp.getTime() - a.timestamp.getTime());
+            }).sort((a, b) => new Date(b.timestamp).getTime() - new Date(a.timestamp).getTime());
         }
     }, [activeTab, bets, games, user, dateRange, search]);
 
@@ -405,8 +426,9 @@ const ActivityCenter: React.FC<{ bets: Bet[]; games: Game[]; user: User }> = ({ 
                         ) : filteredData.map((item: any) => {
                             if (activeTab === 'history') {
                                 const game = games.find(g => g.id === item.gameId);
-                                const payout = calculateBetPayout(item, game, user.prizeRates);
-                                const isPending = !game?.winningNumber || game.winningNumber.endsWith('_');
+                                const isRefunded = Boolean(item.isRefunded || game?.drawStatus === 'NO_RESULT_REFUNDED');
+                                const payout = isRefunded ? 0 : calculateBetPayout(item, game, user.prizeRates);
+                                const isPending = !isRefunded && (!game?.winningNumber || game.winningNumber.endsWith('_'));
                                 return (
                                     <tr key={item.id} className="hover:bg-white/[0.02] transition-colors group">
                                         <td className="p-4 sm:py-5 text-[9px] sm:text-[10px] font-mono text-slate-500 whitespace-nowrap">{item.timestamp.toLocaleString([], { hour: '2-digit', minute: '2-digit', day: '2-digit', month: 'short' })}</td>
@@ -417,11 +439,19 @@ const ActivityCenter: React.FC<{ bets: Bet[]; games: Game[]; user: User }> = ({ 
                                             </div>
                                         </td>
                                         <td className="p-4 sm:py-5 text-right font-mono text-xs font-bold text-slate-300">PKR {item.totalAmount.toFixed(0)}</td>
-                                        <td className="p-4 sm:py-5 text-right font-mono text-xs font-black text-emerald-400">{payout > 0 ? `+${payout.toFixed(2)}` : '-'}</td>
+                                        <td className={`p-4 sm:py-5 text-right font-mono text-xs font-black ${isRefunded ? 'text-sky-400' : 'text-emerald-400'}`}>
+                                            {isRefunded ? `Refund +${item.totalAmount.toFixed(0)}` : payout > 0 ? `+${payout.toFixed(2)}` : '-'}
+                                        </td>
                                         <td className="p-4 sm:py-5 text-right">
                                             <span className={`text-[8px] sm:text-[9px] font-black uppercase tracking-widest px-2 py-1 rounded-full border ${
-                                                isPending ? 'bg-amber-500/10 text-amber-500 border-amber-500/20' : payout > 0 ? 'bg-emerald-500/10 text-emerald-500 border-emerald-500/20' : 'bg-red-500/10 text-red-500 border-red-500/20'
-                                            }`}>{isPending ? 'Live' : payout > 0 ? 'Winner' : 'Closed'}</span>
+                                                isRefunded
+                                                    ? 'bg-sky-500/10 text-sky-400 border-sky-500/20'
+                                                    : isPending
+                                                        ? 'bg-amber-500/10 text-amber-500 border-amber-500/20'
+                                                        : payout > 0
+                                                            ? 'bg-emerald-500/10 text-emerald-500 border-emerald-500/20'
+                                                            : 'bg-red-500/10 text-red-500 border-red-500/20'
+                                            }`}>{isRefunded ? 'Refunded' : isPending ? 'Live' : payout > 0 ? 'Winner' : 'Closed'}</span>
                                         </td>
                                     </tr>
                                 );
@@ -461,11 +491,16 @@ const UserPanel: React.FC<any> = ({ user, games, bets, placeBet }) => {
         }
     };
 
+    const liveSelectedGame = useMemo(() => {
+        if (!selectedGame) return null;
+        return (games || []).find((g: Game) => g.id === selectedGame.id) || selectedGame;
+    }, [games, selectedGame]);
+
     const stats = useMemo(() => {
-        const today = new Date().toISOString().split('T')[0];
-        const todayBets = (bets || []).filter(b => b.timestamp.toISOString().split('T')[0] === today);
+        const today = getTodayDateString();
+        const todayBets = (bets || []).filter((b: Bet) => toLocalDateString(new Date(b.timestamp)) === today);
         return {
-            todayVolume: todayBets.reduce((s, b) => s + b.totalAmount, 0),
+            todayVolume: todayBets.reduce((s: number, b: Bet) => s + b.totalAmount, 0),
             activeTickets: todayBets.length,
             netWorth: (user && user.wallet) || 0
         };
@@ -501,15 +536,15 @@ const UserPanel: React.FC<any> = ({ user, games, bets, placeBet }) => {
                     </button>
                 </div>
                 <div className="grid grid-cols-1 xs:grid-cols-2 lg:grid-cols-3 xl:grid-cols-4 gap-4 sm:gap-6 md:gap-8">
-                    {games.map(g => <GameCard key={g.id} game={g} onPlay={(game) => { setApiError(null); setSelectedGame(game); }} isRestricted={(user && user.isRestricted) || false} />)}
+                    {(games || []).map((g: Game) => <GameCard key={g.id} game={g} onPlay={(game) => { setApiError(null); setSelectedGame(game); }} isRestricted={(user && user.isRestricted) || false} />)}
                 </div>
             </div>
 
             <ActivityCenter bets={bets} games={games} user={user} />
 
-            {selectedGame && (
+            {liveSelectedGame && (
                 <BettingModal 
-                    game={selectedGame} 
+                    game={liveSelectedGame} 
                     user={user} 
                     onClose={() => setSelectedGame(null)} 
                     onPlaceBet={handlePlaceBet} 

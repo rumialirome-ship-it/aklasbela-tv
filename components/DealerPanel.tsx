@@ -12,16 +12,31 @@ const formatTime12h = (time24: string) => {
     return `${String(hours12).padStart(2, '0')}:${String(minutes).padStart(2, '0')} ${ampm}`;
 };
 
-const getTodayDateString = () => new Date().toISOString().split('T')[0];
+const toLocalDateString = (d: Date = new Date()) => {
+    const y = d.getFullYear();
+    const m = String(d.getMonth() + 1).padStart(2, '0');
+    const day = String(d.getDate()).padStart(2, '0');
+    return `${y}-${m}-${day}`;
+};
 
-const Modal: React.FC<{ isOpen: boolean; onClose: () => void; title: string; children: React.ReactNode; size?: 'md' | 'lg' | 'xl'; themeColor?: string }> = ({ isOpen, onClose, title, children, size = 'md', themeColor = 'emerald' }) => {
+const getTodayDateString = () => toLocalDateString(new Date());
+
+const MODAL_THEME_CLASSES: Record<string, { border: string; title: string }> = {
+    emerald: { border: 'border-emerald-500/30', title: 'text-emerald-400' },
+    amber: { border: 'border-amber-500/30', title: 'text-amber-400' },
+    cyan: { border: 'border-cyan-500/30', title: 'text-cyan-400' },
+    red: { border: 'border-red-500/30', title: 'text-red-400' },
+};
+
+const Modal: React.FC<{ isOpen: boolean; onClose: () => void; title: string; children: React.ReactNode; size?: 'md' | 'lg' | 'xl'; themeColor?: 'emerald' | 'amber' | 'cyan' | 'red' }> = ({ isOpen, onClose, title, children, size = 'md', themeColor = 'emerald' }) => {
     if (!isOpen) return null;
     const sizeClasses: Record<string, string> = { md: 'max-w-md', lg: 'max-w-3xl', xl: 'max-w-5xl' };
+    const theme = MODAL_THEME_CLASSES[themeColor] || MODAL_THEME_CLASSES.emerald;
     return (
         <div className="fixed inset-0 bg-black bg-opacity-80 backdrop-blur-sm flex justify-center items-center z-50 p-4 overflow-y-auto">
-            <div className={`bg-slate-900/95 rounded-xl shadow-2xl w-full border border-${themeColor}-500/30 ${sizeClasses[size]} flex flex-col my-auto max-h-[95vh]`}>
+            <div className={`bg-slate-900/95 rounded-xl shadow-2xl w-full border ${theme.border} ${sizeClasses[size]} flex flex-col my-auto max-h-[95vh]`}>
                 <div className="flex justify-between items-center p-4 sm:p-5 border-b border-slate-700 flex-shrink-0">
-                    <h3 className={`text-base sm:text-lg font-bold text-${themeColor}-400 uppercase tracking-widest`}>{title}</h3>
+                    <h3 className={`text-base sm:text-lg font-bold ${theme.title} uppercase tracking-widest`}>{title}</h3>
                     <button onClick={onClose} className="text-slate-400 hover:text-white p-1">{Icons.close}</button>
                 </div>
                 <div className="p-4 sm:p-6 overflow-y-auto">{children}</div>
@@ -122,14 +137,15 @@ export const UserForm: React.FC<{
 
     const handleChange = (e: React.ChangeEvent<HTMLInputElement>) => {
         const { name, value, type } = e.target;
+        const parsedVal = type === 'number' ? (value === '' ? '' : (Number.isFinite(parseFloat(value)) ? parseFloat(value) : '')) : value;
         if (name.includes('.')) {
             const [parent, child] = name.split('.');
             setFormData(prev => ({ 
                 ...prev, 
-                [parent]: { ...(prev[parent as keyof typeof prev] as object), [child]: type === 'number' ? (value === '' ? '' : parseFloat(value)) : value } 
+                [parent]: { ...(prev[parent as keyof typeof prev] as object), [child]: parsedVal } 
             }));
         } else {
-            setFormData(prev => ({ ...prev, [name]: type === 'number' ? (value === '' ? '' : parseFloat(value)) : value }));
+            setFormData(prev => ({ ...prev, [name]: parsedVal }));
         }
     };
     
@@ -223,11 +239,11 @@ export const UserForm: React.FC<{
 
                 <div className="sm:col-span-1">
                     <label className={labelClass}>Initial Wallet Top-up (PKR)</label>
-                    <input type="number" name="wallet" value={formData.wallet} onChange={handleChange} className={inputClass} disabled={!!user} step="0.01" />
+                    <input type="number" name="wallet" value={formData.wallet} onChange={handleChange} className={inputClass} disabled={!!user} min="0" step="0.01" />
                 </div>
                 <div className="sm:col-span-1">
                     <label className={labelClass}>Comm. Rate (%)</label>
-                    <input type="number" name="commissionRate" value={formData.commissionRate} onChange={handleChange} className={inputClass} step="0.1" />
+                    <input type="number" name="commissionRate" value={formData.commissionRate} onChange={handleChange} className={inputClass} min="0" step="0.1" />
                 </div>
             </div>
 
@@ -235,15 +251,15 @@ export const UserForm: React.FC<{
                 <div className="sm:col-span-3 text-xs font-black text-emerald-500 uppercase tracking-tighter mb-1">Prize Rates</div>
                 <div>
                     <label className={labelClass}>Multiplier (2 Digit)</label>
-                    <input type="number" step="0.01" name="prizeRates.twoDigit" value={formData.prizeRates.twoDigit} onChange={handleChange} className={inputClass} />
+                    <input type="number" min="0" step="0.01" name="prizeRates.twoDigit" value={formData.prizeRates.twoDigit} onChange={handleChange} className={inputClass} />
                 </div>
                 <div>
                     <label className={labelClass}>Multiplier (Open)</label>
-                    <input type="number" step="0.01" name="prizeRates.oneDigitOpen" value={formData.prizeRates.oneDigitOpen} onChange={handleChange} className={inputClass} />
+                    <input type="number" min="0" step="0.01" name="prizeRates.oneDigitOpen" value={formData.prizeRates.oneDigitOpen} onChange={handleChange} className={inputClass} />
                 </div>
                 <div>
                     <label className={labelClass}>Multiplier (Close)</label>
-                    <input type="number" step="0.01" name="prizeRates.oneDigitClose" value={formData.prizeRates.oneDigitClose} onChange={handleChange} className={inputClass} />
+                    <input type="number" min="0" step="0.01" name="prizeRates.oneDigitClose" value={formData.prizeRates.oneDigitClose} onChange={handleChange} className={inputClass} />
                 </div>
             </div>
 
@@ -251,15 +267,15 @@ export const UserForm: React.FC<{
                 <div className="sm:col-span-3 text-xs font-black text-cyan-500 uppercase tracking-tighter mb-1">Bet Limits</div>
                 <div>
                     <label className={labelClass}>Limit (2D)</label>
-                    <input type="number" name="betLimits.twoDigit" value={formData.betLimits.twoDigit} onChange={handleChange} className={inputClass} />
+                    <input type="number" min="0" name="betLimits.twoDigit" value={formData.betLimits.twoDigit} onChange={handleChange} className={inputClass} />
                 </div>
                 <div>
                     <label className={labelClass}>Limit (1D)</label>
-                    <input type="number" name="betLimits.oneDigit" value={formData.betLimits.oneDigit} onChange={handleChange} className={inputClass} />
+                    <input type="number" min="0" name="betLimits.oneDigit" value={formData.betLimits.oneDigit} onChange={handleChange} className={inputClass} />
                 </div>
                 <div>
                     <label className={labelClass}>Per Draw</label>
-                    <input type="number" name="betLimits.perDraw" value={formData.betLimits.perDraw} onChange={handleChange} className={inputClass} />
+                    <input type="number" min="0" name="betLimits.perDraw" value={formData.betLimits.perDraw} onChange={handleChange} className={inputClass} />
                 </div>
             </div>
 
@@ -317,7 +333,7 @@ interface DealerPanelProps {
   onDeleteUser: (uId: string) => Promise<void>;
   topUpUserWallet: (userId: string, amount: number) => Promise<void>;
   withdrawFromUserWallet: (userId: string, amount: number) => Promise<void>;
-  toggleAccountRestriction: (userId: string, userType: 'user') => void;
+  toggleAccountRestriction: (userId: string, userType: 'user') => Promise<void> | void;
   bets: Bet[];
   games: Game[];
   placeBetAsDealer: (details: { userId: string; gameId: string; betGroups: any[] }) => Promise<void>;
@@ -429,7 +445,14 @@ const DealerPanel: React.FC<DealerPanelProps> = ({ dealer, users, onSaveUser, on
                                         user={user} 
                                         onEdit={() => { setSelectedUser(user); setIsUserModalOpen(true); }} 
                                         onLedger={() => setViewingUserLedgerFor(user)} 
-                                        onToggleStatus={() => { toggleAccountRestriction(user.id, 'user'); showToast("Status updated.", "success"); }} 
+                                        onToggleStatus={async () => {
+                                            try {
+                                                await toggleAccountRestriction(user.id, 'user');
+                                                showToast("Status updated.", "success");
+                                            } catch (err: any) {
+                                                showToast(err?.message || "Failed to update status.", "error");
+                                            }
+                                        }} 
                                         onDelete={() => setUserPendingDelete(user)}
                                     />
                                 </td>
@@ -459,11 +482,11 @@ const DealerPanel: React.FC<DealerPanelProps> = ({ dealer, users, onSaveUser, on
       </Modal>
 
       <Modal isOpen={isTopUpModalOpen} onClose={() => setIsTopUpModalOpen(false)} title="Fund User Account" themeColor="emerald">
-          <UserTransactionForm type="Top-Up" users={dealerUsers} onTransaction={async (userId, amount) => { await topUpUserWallet(userId, amount); showToast("✅ Funding completed!", "success"); setIsTopUpModalOpen(false); }} onCancel={() => setIsTopUpModalOpen(false)} />
+          <UserTransactionForm type="Top-Up" users={dealerUsers} onTransaction={async (userId, amount) => { await topUpUserWallet(userId, amount); showToast("✅ Funding completed!", "success"); setIsTopUpModalOpen(false); }} onCancel={() => setIsTopUpModalOpen(false)} showToast={showToast} />
       </Modal>
 
       <Modal isOpen={isWithdrawalModalOpen} onClose={() => setIsWithdrawalModalOpen(false)} title="Cash Out User Funds" themeColor="amber">
-          <UserTransactionForm type="Withdrawal" users={dealerUsers} onTransaction={async (userId, amount) => { await withdrawFromUserWallet(userId, amount); showToast("✅ Payout completed!", "success"); setIsWithdrawalModalOpen(false); }} onCancel={() => setIsWithdrawalModalOpen(false)} />
+          <UserTransactionForm type="Withdrawal" users={dealerUsers} onTransaction={async (userId, amount) => { await withdrawFromUserWallet(userId, amount); showToast("✅ Payout completed!", "success"); setIsWithdrawalModalOpen(false); }} onCancel={() => setIsWithdrawalModalOpen(false)} showToast={showToast} />
       </Modal>
 
       {viewingUserLedgerFor && (
@@ -553,16 +576,22 @@ const BettingTerminalView: React.FC<{ users: User[]; games: Game[]; placeBetAsDe
         try {
             const lines = bulkInput.split('\n').filter(l => l.trim());
             const betGroups: any[] = [];
-            lines.forEach(line => {
+            for (let i = 0; i < lines.length; i++) {
+                const line = lines[i];
                 const stakeMatch = line.match(/(?:rs|r)\s*(\d+\.?\d*)/i);
                 const stake = stakeMatch ? parseFloat(stakeMatch[1]) : 0;
-                if (stake <= 0) return;
-                const numbersPart = line.substring(0, stakeMatch!.index).trim();
-                const numbers = numbersPart.split(/[-.,\s]+/).filter(n => n.length > 0);
-                if (numbers.length > 0) {
-                    betGroups.push({ subGameType: subType, numbers, amountPerNumber: stake });
+                if (!stakeMatch || !Number.isFinite(stake) || stake <= 0 || stakeMatch.index === undefined) {
+                    showToast(`Line ${i + 1} invalid: missing 'rs <amount>' (e.g. '${selectedGame?.name === 'AKC' ? '4, 7 rs100' : '14, 25 rs100'}').`, "error");
+                    return;
                 }
-            });
+                const numbersPart = line.substring(0, stakeMatch.index).trim();
+                const numbers = numbersPart.split(/[-.,\s]+/).filter(n => n.length > 0);
+                if (numbers.length === 0) {
+                    showToast(`Line ${i + 1} invalid: no numbers found before stake.`, "error");
+                    return;
+                }
+                betGroups.push({ subGameType: subType, numbers, amountPerNumber: stake });
+            }
             if (betGroups.length === 0) {
                 showToast(selectedGame?.name === 'AKC' ? "Invalid Format: use '4, 7 rs100'" : "Invalid Format: use '14, 25 rs100'", "error");
                 return;
@@ -600,13 +629,33 @@ const BettingTerminalView: React.FC<{ users: User[]; games: Game[]; placeBetAsDe
     );
 };
 
-const UserTransactionForm: React.FC<{ users: User[]; onTransaction: (userId: string, amount: number) => Promise<void>; onCancel: () => void; type: 'Top-Up' | 'Withdrawal' }> = ({ users, onTransaction, onCancel, type }) => {
+const UserTransactionForm: React.FC<{ users: User[]; onTransaction: (userId: string, amount: number) => Promise<void>; onCancel: () => void; type: 'Top-Up' | 'Withdrawal'; showToast: (msg: string, type: 'success' | 'error') => void }> = ({ users, onTransaction, onCancel, type, showToast }) => {
     const [selectedUserId, setSelectedUserId] = useState('');
     const [amount, setAmount] = useState<number | ''>('');
-    const themeColor = type === 'Top-Up' ? 'emerald' : 'amber';
-    const inputClass = `w-full bg-slate-800 p-3 rounded-xl border border-slate-700 focus:ring-2 focus:ring-${themeColor}-500 text-white text-sm font-bold`;
+    const [isSubmitting, setIsSubmitting] = useState(false);
+    const isTopUp = type === 'Top-Up';
+    const inputClass = `w-full bg-slate-800 p-3 rounded-xl border border-slate-700 focus:ring-2 ${isTopUp ? 'focus:ring-emerald-500' : 'focus:ring-amber-500'} text-white text-sm font-bold`;
+    const btnClass = `flex-1 font-black py-2.5 rounded-lg text-white text-sm shadow-lg ${isTopUp ? 'bg-emerald-600 hover:bg-emerald-500' : 'bg-amber-600 hover:bg-amber-500'} disabled:opacity-50 transition-all uppercase tracking-widest`;
+
+    const handleSubmit = async (e: React.FormEvent) => {
+        e.preventDefault();
+        const amt = Number(amount);
+        if (!selectedUserId || !Number.isFinite(amt) || amt <= 0) {
+            showToast('Enter a valid amount greater than zero.', 'error');
+            return;
+        }
+        setIsSubmitting(true);
+        try {
+            await onTransaction(selectedUserId, amt);
+        } catch (err: any) {
+            showToast(err?.message || `${type} failed.`, 'error');
+        } finally {
+            setIsSubmitting(false);
+        }
+    };
+
     return (
-        <form onSubmit={async (e) => { e.preventDefault(); if (selectedUserId && amount && amount > 0) { await onTransaction(selectedUserId, Number(amount)); } }} className="space-y-4">
+        <form onSubmit={handleSubmit} className="space-y-4">
             <select value={selectedUserId} onChange={(e) => setSelectedUserId(e.target.value)} className={inputClass} required>
                 <option value="">-- Choose User --</option>
                 {Array.isArray(users) && users.map(u => (
@@ -615,10 +664,10 @@ const UserTransactionForm: React.FC<{ users: User[]; onTransaction: (userId: str
                     </option>
                 ))}
             </select>
-            <input type="number" value={amount} onChange={(e) => setAmount(e.target.value === '' ? '' : parseFloat(e.target.value))} placeholder="Amount (PKR)" className={inputClass} min="0.01" required step="0.01" />
+            <input type="number" value={amount} onChange={(e) => setAmount(e.target.value === '' ? '' : (Number.isFinite(parseFloat(e.target.value)) ? parseFloat(e.target.value) : ''))} placeholder="Amount (PKR)" className={inputClass} min="0.01" required step="0.01" />
             <div className="flex gap-3 pt-2">
-                <button type="button" onClick={onCancel} className="flex-1 bg-slate-700 hover:bg-slate-600 text-white font-bold py-2.5 rounded-lg text-sm transition-all uppercase tracking-widest">Cancel</button>
-                <button type="submit" className={`flex-1 font-black py-2.5 rounded-lg text-white text-sm shadow-lg bg-${themeColor}-600 hover:bg-${themeColor}-500 transition-all uppercase tracking-widest`}>{type}</button>
+                <button type="button" disabled={isSubmitting} onClick={onCancel} className="flex-1 bg-slate-700 hover:bg-slate-600 text-white font-bold py-2.5 rounded-lg text-sm transition-all uppercase tracking-widest">Cancel</button>
+                <button type="submit" disabled={isSubmitting} className={btnClass}>{isSubmitting ? 'Processing...' : type}</button>
             </div>
         </form>
     );
@@ -631,7 +680,7 @@ const BetHistoryView: React.FC<{ bets: Bet[], games: Game[], users: User[] }> = 
     const filteredBets = useMemo(() => {
         if (!Array.isArray(bets)) return [];
         return bets.filter(bet => {
-            const dateStr = new Date(bet.timestamp).toISOString().split('T')[0];
+            const dateStr = toLocalDateString(new Date(bet.timestamp));
             if (startDate && dateStr < startDate) return false;
             if (endDate && dateStr > endDate) return false;
             if (searchTerm.trim()) {

@@ -25,6 +25,7 @@ export type SecondWalletTxType =
   | 'COMMISSION'
   | 'WINNER_PAYOUT'
   | 'UNCLAIMED_RETENTION'
+  | 'REFUND'
   | 'TRANSFER_TO_MAIN';
 
 export interface SecondWalletTransaction {
@@ -58,6 +59,7 @@ export interface GameSettlement {
   winnerPoolAmount: number;
   totalPaidOut: number;
   unclaimedRetained: number;
+  refundedAmount?: number;
   winnersCount: number;
   status: string;
   verifiedBy?: string;
@@ -89,6 +91,7 @@ export interface ActiveGameCollectionRow {
   isManuallyClosed: boolean;
   winningNumber?: string | null;
   payoutsApproved: boolean;
+  drawStatus?: string;
   betsCount: number;
   totalCollection: number;
   projectedCommission: number;
@@ -100,7 +103,7 @@ export interface DrawAudit {
   gameId: string;
   gameName: string;
   cycleKey: string;
-  drawStage: 'OPEN_DIGIT' | 'FINAL';
+  drawStage: 'OPEN_DIGIT' | 'FINAL' | 'NO_RESULT_REFUND';
   winningNumber: string;
   generationMode: string;
   drawSeed: string;
@@ -113,6 +116,15 @@ export interface DrawAudit {
   totalPaidOut: number;
   unclaimedRetained: number;
   winnersCount: number;
+  secondWalletBalance?: number;
+  availablePayoutPool?: number;
+  solventCandidatesCount?: number;
+  maxEligibleClients?: number;
+  eligibleCandidatesCount?: number;
+  totalCandidatesCount?: number;
+  candidateDigest?: string | null;
+  selectedRequiredPayout?: number;
+  policyOutcome?: string;
   settlementId?: string | null;
   generatedAt: string;
 }
@@ -127,6 +139,7 @@ export interface SecondWalletReport {
     totalCommission: number;
     totalPaidOut: number;
     totalUnclaimedRetained: number;
+    totalRefunded?: number;
     settledGamesCount: number;
     payoutRecordsCount: number;
   };
@@ -191,6 +204,7 @@ export interface Game {
   isMarketOpen?: boolean;
   isManuallyClosed?: boolean;
   isVisible?: boolean;
+  drawStatus?: string;
   totalPool?: number;
   winnerPool?: number;
   commissionPool?: number;
@@ -215,6 +229,7 @@ export interface Bet {
   totalAmount: number;
   timestamp: Date;
   payout?: number;
+  isRefunded?: boolean;
 }
 
 export interface NumberLimit {

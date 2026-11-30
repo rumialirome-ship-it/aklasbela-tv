@@ -27,14 +27,28 @@ const StatCard: React.FC<{ title: string; value: string | number; color: string;
     </div>
 );
 
-const Modal: React.FC<{ isOpen: boolean; onClose: () => void; title: string; children: React.ReactNode; size?: 'md' | 'lg' | 'xl'; themeColor?: string }> = ({ isOpen, onClose, title, children, size = 'md', themeColor = 'red' }) => {
+const toLocalDateString = (d: Date) => {
+    const y = d.getFullYear();
+    const m = String(d.getMonth() + 1).padStart(2, '0');
+    const day = String(d.getDate()).padStart(2, '0');
+    return `${y}-${m}-${day}`;
+};
+
+const ADMIN_MODAL_TITLE_CLASSES: Record<string, string> = {
+    red: 'text-red-500',
+    amber: 'text-amber-500',
+    emerald: 'text-emerald-500',
+};
+
+const Modal: React.FC<{ isOpen: boolean; onClose: () => void; title: string; children: React.ReactNode; size?: 'md' | 'lg' | 'xl'; themeColor?: 'red' | 'amber' | 'emerald' }> = ({ isOpen, onClose, title, children, size = 'md', themeColor = 'red' }) => {
     if (!isOpen) return null;
     const sizeClasses: Record<string, string> = { md: 'max-w-md', lg: 'max-w-3xl', xl: 'max-w-6xl' };
+    const titleColor = ADMIN_MODAL_TITLE_CLASSES[themeColor] || 'text-red-500';
     return (
         <div className="fixed inset-0 bg-black/95 backdrop-blur-md flex justify-center items-center z-[100] p-4 overflow-y-auto">
             <div className={`bg-slate-900 rounded-[2.5rem] shadow-2xl w-full border border-white/10 ${sizeClasses[size]} flex flex-col my-auto max-h-[95vh]`}>
                 <div className="flex justify-between items-center p-6 sm:p-8 border-b border-white/5">
-                    <h3 className={`text-xl font-black text-${themeColor}-500 uppercase tracking-tighter russo`}>{title}</h3>
+                    <h3 className={`text-xl font-black ${titleColor} uppercase tracking-tighter russo`}>{title}</h3>
                     <button onClick={onClose} className="text-slate-500 hover:text-white p-2 transition-colors">{Icons.close}</button>
                 </div>
                 <div className="p-6 sm:p-8 overflow-y-auto no-scrollbar">{children}</div>
@@ -88,28 +102,28 @@ const AdminPanel: React.FC<any> = ({
     const [betSearch, setBetSearch] = useState('');
     const [betDateFilter, setBetDateFilter] = useState('');
 
-    const refreshAnalyticalData = async () => {
+    const refreshAnalyticalData = async (alsoRefreshCore = false) => {
         try {
-            const [sumRes, stakeRes, dataRes, swRes] = await Promise.all([
+            const [sumRes, stakeRes, limitsRes, swRes] = await Promise.all([
                 fetchWithAuth('/api/admin/summary'),
                 fetchWithAuth('/api/admin/number-summary'),
-                fetchWithAuth('/api/admin/data'),
+                fetchWithAuth('/api/admin/limits'),
                 fetchWithAuth('/api/admin/second-wallet/report')
             ]);
             if (sumRes.ok) setSummary(await sumRes.json());
             if (stakeRes.ok) setStakeSummary(await stakeRes.json());
-            if (dataRes.ok) {
-                const data = await dataRes.json();
-                setLimits(data.limits || []);
+            if (limitsRes.ok) {
+                const limitRows = await limitsRes.json();
+                setLimits(Array.isArray(limitRows) ? limitRows : []);
             }
             if (swRes.ok) setSecondWalletReport(await swRes.json());
-            if (onRefreshData) onRefreshData();
+            if (alsoRefreshCore && onRefreshData) await onRefreshData();
         } catch (e) {}
     };
 
     useEffect(() => {
-        refreshAnalyticalData();
-        const interval = setInterval(refreshAnalyticalData, 8000);
+        refreshAnalyticalData(false);
+        const interval = setInterval(() => refreshAnalyticalData(false), 8000);
         return () => clearInterval(interval);
     }, [fetchWithAuth]);
 
@@ -122,10 +136,17 @@ const AdminPanel: React.FC<any> = ({
             const s = result?.settlement;
             const audit = result?.audit;
             if (s) {
-                setMarketNotice({
-                    type: 'success',
-                    message: `${game.name} auto-drawn (#${s.winningNumber}) via CSPRNG | Collected PKR ${Number(s.totalCollection).toLocaleString()} | 10% Comm PKR ${Number(s.commissionAmount).toLocaleString()} | 90% Paid PKR ${Number(s.totalPaidOut).toLocaleString()} to ${s.winnersCount} winner(s). Proof: ${audit?.proofHash?.slice(0, 12) || 'LOCKED'}...`
-                });
+                if (s.status === 'NO_RESULT_REFUNDED') {
+                    setMarketNotice({
+                        type: 'success',
+                        message: `${game.name} closed with NO RESULT (0/${audit?.totalCandidatesCount || 100} numbers solvent within Second Wallet / 90% pool). 100% of stakes (PKR ${Number(s.refundedAmount || s.totalCollection || 0).toLocaleString()}) refunded to clients. Proof: ${audit?.proofHash?.slice(0, 12) || 'LOCKED'}...`
+                    });
+                } else {
+                    setMarketNotice({
+                        type: 'success',
+                        message: `${game.name} auto-drawn (#${s.winningNumber}) via CSPRNG (Fair pool: ${audit?.eligibleCandidatesCount ?? '-'}/${audit?.solventCandidatesCount ?? audit?.eligibleCandidatesCount ?? '-'} solvent, ${audit?.maxEligibleClients ?? s.winnersCount} client(s)) | Collected PKR ${Number(s.totalCollection).toLocaleString()} | 10% Comm PKR ${Number(s.commissionAmount).toLocaleString()} | Paid PKR ${Number(s.totalPaidOut).toLocaleString()} to ${s.winnersCount} ticket(s). Proof: ${audit?.proofHash?.slice(0, 12) || 'LOCKED'}...`
+                    });
+                }
             } else {
                 setMarketNotice({
                     type: 'success',
@@ -178,24 +199,40 @@ const AdminPanel: React.FC<any> = ({
 
     const handleToggleVisibility = async (gameId: string) => {
         if (toggleGameVisibility) {
-            await toggleGameVisibility(gameId);
-            refreshAnalyticalData();
+            try {
+                await toggleGameVisibility(gameId);
+                await refreshAnalyticalData(true);
+            } catch (err: any) {
+                setMarketNotice({ type: 'error', message: err?.message || 'Failed to update visibility.' });
+            }
+        }
+    };
+
+    const handleApprovePayouts = async (game: Game) => {
+        if (!approvePayouts) return;
+        setMarketNotice(null);
+        try {
+            await approvePayouts(game.id);
+            setMarketNotice({ type: 'success', message: `${game.name} settlement finalized and payouts credited.` });
+            await refreshAnalyticalData(true);
+        } catch (err: any) {
+            setMarketNotice({ type: 'error', message: err?.message || 'Failed to finalize settlement.' });
         }
     };
 
     const handleSaveLimit = async (limit: Partial<NumberLimit>) => {
-        try {
-            await fetchWithAuth('/api/admin/limits', { method: 'POST', body: JSON.stringify(limit) });
-            refreshAnalyticalData();
-            setIsLimitModalOpen(false);
-        } catch (e) {}
+        await fetchWithAuth('/api/admin/limits', { method: 'POST', body: JSON.stringify(limit) });
+        await refreshAnalyticalData(false);
+        setIsLimitModalOpen(false);
     };
 
     const handleDeleteLimit = async (id: number) => {
         try {
             await fetchWithAuth(`/api/admin/limits/${id}`, { method: 'DELETE' });
-            refreshAnalyticalData();
-        } catch (e) {}
+            await refreshAnalyticalData(false);
+        } catch (err: any) {
+            setMarketNotice({ type: 'error', message: err?.message || 'Could not remove limit.' });
+        }
     };
 
     const handleSecondWalletTransfer = async (e: React.FormEvent) => {
@@ -214,7 +251,7 @@ const AdminPanel: React.FC<any> = ({
             });
             setTransferAmount('');
             setTransferStatus({ type: 'success', message: `Transferred PKR ${amt.toLocaleString()} from Second Wallet to Main Admin Wallet.` });
-            await refreshAnalyticalData();
+            await refreshAnalyticalData(true);
         } catch (err: any) {
             setTransferStatus({ type: 'error', message: err.message || 'Transfer failed.' });
         } finally {
@@ -236,7 +273,7 @@ const AdminPanel: React.FC<any> = ({
                 game?.name.toLowerCase().includes(search) || 
                 b.userId.toLowerCase().includes(search) ||
                 b.numbers.some((n: string) => n.includes(search));
-            const matchesDate = !betDateFilter || new Date(b.timestamp).toISOString().includes(betDateFilter);
+            const matchesDate = !betDateFilter || toLocalDateString(new Date(b.timestamp)) === betDateFilter;
             return matchesSearch && matchesDate;
         });
     }, [bets, users, dealers, games, betSearch, betDateFilter]);
@@ -441,6 +478,9 @@ const AdminPanel: React.FC<any> = ({
                                 <span>Reserved for Active Games: <strong className="text-sky-400">PKR {reservedUnsettledPool.toLocaleString()}</strong></span>
                                 <span>Available to Transfer: <strong className="text-emerald-400">PKR {transferableBalance.toLocaleString()}</strong></span>
                                 <span>Unclaimed (No Winners): <strong className="text-purple-400">PKR {(secondWalletReport?.totals.totalUnclaimedRetained ?? 0).toLocaleString()}</strong></span>
+                                {(secondWalletReport?.totals.totalRefunded ?? 0) > 0 && (
+                                    <span>No-Result Refunded: <strong className="text-sky-300">PKR {(secondWalletReport?.totals.totalRefunded ?? 0).toLocaleString()}</strong></span>
+                                )}
                             </div>
                         </div>
                         <div className="flex flex-wrap items-center gap-3">
@@ -527,6 +567,7 @@ const AdminPanel: React.FC<any> = ({
                                     <option value="COMMISSION">10% Commission</option>
                                     <option value="WINNER_PAYOUT">Winner Payouts</option>
                                     <option value="UNCLAIMED_RETENTION">Unclaimed Retained</option>
+                                    <option value="REFUND">No-Result Refunds</option>
                                     <option value="TRANSFER_TO_MAIN">Main Transfers</option>
                                 </select>
                             )}
@@ -562,7 +603,9 @@ const AdminPanel: React.FC<any> = ({
                                                     <td className="p-5 text-white font-black uppercase tracking-widest">{row.gameName}</td>
                                                     <td className="p-5 text-slate-400">{formatTime12h(row.drawTime)}</td>
                                                     <td className="p-5">
-                                                        {row.payoutsApproved ? (
+                                                        {row.drawStatus === 'NO_RESULT_REFUNDED' ? (
+                                                            <span className="px-2.5 py-1 rounded-full bg-sky-500/10 border border-sky-500/20 text-sky-400 text-[9px] font-black uppercase">NO RESULT · REFUNDED</span>
+                                                        ) : row.payoutsApproved ? (
                                                             <span className="px-2.5 py-1 rounded-full bg-emerald-500/10 border border-emerald-500/20 text-emerald-400 text-[9px] font-black uppercase">SETTLED #{row.winningNumber}</span>
                                                         ) : row.isMarketOpen ? (
                                                             <span className="px-2.5 py-1 rounded-full bg-amber-500/10 border border-amber-500/20 text-amber-400 text-[9px] font-black uppercase">OPEN</span>
@@ -604,10 +647,20 @@ const AdminPanel: React.FC<any> = ({
                                                 <tr key={s.id} className="hover:bg-white/[0.02]">
                                                     <td className="p-5 text-slate-400">{s.cycleKey}</td>
                                                     <td className="p-5 text-white font-black uppercase">{s.gameName}</td>
-                                                    <td className="p-5"><span className="bg-slate-950 px-3 py-1 rounded-lg border border-white/10 text-amber-400 russo">{s.winningNumber}</span></td>
+                                                    <td className="p-5">
+                                                        {s.status === 'NO_RESULT_REFUNDED' ? (
+                                                            <span className="bg-sky-500/10 px-3 py-1 rounded-lg border border-sky-500/30 text-sky-400 font-black text-[10px]">REFUNDED</span>
+                                                        ) : (
+                                                            <span className="bg-slate-950 px-3 py-1 rounded-lg border border-white/10 text-amber-400 russo">{s.winningNumber}</span>
+                                                        )}
+                                                    </td>
                                                     <td className="p-5 text-right text-white">PKR {s.totalCollection.toLocaleString()}</td>
                                                     <td className="p-5 text-right text-amber-400">PKR {s.commissionAmount.toLocaleString()}</td>
-                                                    <td className="p-5 text-right text-emerald-400">PKR {s.totalPaidOut.toLocaleString()}</td>
+                                                    <td className="p-5 text-right text-emerald-400">
+                                                        {s.status === 'NO_RESULT_REFUNDED'
+                                                            ? `Refunded PKR ${(s.refundedAmount ?? s.totalCollection).toLocaleString()}`
+                                                            : `PKR ${s.totalPaidOut.toLocaleString()}`}
+                                                    </td>
                                                     <td className="p-5 text-right text-sky-400">PKR {s.unclaimedRetained.toLocaleString()}</td>
                                                     <td className="p-5 text-right text-slate-300">{s.winnersCount}</td>
                                                 </tr>
@@ -740,6 +793,7 @@ const AdminPanel: React.FC<any> = ({
                                                         tx.txType === 'COMMISSION' ? 'bg-amber-500/10 text-amber-400 border border-amber-500/20' :
                                                         tx.txType === 'WINNER_PAYOUT' ? 'bg-emerald-500/10 text-emerald-400 border border-emerald-500/20' :
                                                         tx.txType === 'UNCLAIMED_RETENTION' ? 'bg-purple-500/10 text-purple-400 border border-purple-500/20' :
+                                                        tx.txType === 'REFUND' ? 'bg-cyan-500/10 text-cyan-300 border border-cyan-500/20' :
                                                         'bg-red-500/10 text-red-400 border border-red-500/20'
                                                     }`}>
                                                         {tx.txType.replace(/_/g, ' ')}
@@ -773,15 +827,24 @@ const AdminPanel: React.FC<any> = ({
                             <div className="p-6 space-y-4">
                                 {filteredDrawAudits.map((audit: DrawAudit) => {
                                     const ver = auditVerificationMap[audit.id];
+                                    const isNoResultRefund = audit.drawStage === 'NO_RESULT_REFUND' || audit.policyOutcome === 'NO_RESULT_REFUNDED';
                                     return (
                                         <div key={audit.id} className="bg-slate-950/60 border border-white/10 rounded-2xl p-5 space-y-3">
                                             <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-3">
                                                 <div className="flex flex-wrap items-center gap-3">
                                                     <span className="text-base font-black text-white russo uppercase">{audit.gameName}</span>
-                                                    <span className="px-3 py-1 rounded-lg bg-amber-500/10 border border-amber-500/30 text-amber-400 font-black russo text-base">
-                                                        #{audit.winningNumber}
+                                                    <span className={`px-3 py-1 rounded-lg font-black russo text-base border ${
+                                                        isNoResultRefund
+                                                            ? 'bg-sky-500/10 border-sky-500/30 text-sky-400'
+                                                            : 'bg-amber-500/10 border-amber-500/30 text-amber-400'
+                                                    }`}>
+                                                        {isNoResultRefund ? 'NO RESULT' : `#${audit.winningNumber}`}
                                                     </span>
-                                                    <span className="px-2.5 py-0.5 rounded-full bg-emerald-500/10 border border-emerald-500/20 text-emerald-400 text-[9px] font-black uppercase">
+                                                    <span className={`px-2.5 py-0.5 rounded-full text-[9px] font-black uppercase border ${
+                                                        isNoResultRefund
+                                                            ? 'bg-sky-500/10 border-sky-500/20 text-sky-400'
+                                                            : 'bg-emerald-500/10 border-emerald-500/20 text-emerald-400'
+                                                    }`}>
                                                         {audit.drawStage} · {audit.generationMode}
                                                     </span>
                                                     <span className="text-[10px] font-mono text-slate-500">
@@ -813,10 +876,19 @@ const AdminPanel: React.FC<any> = ({
                                                 <div><span className="text-slate-500 block">Collected</span><strong className="text-white">PKR {audit.totalCollection.toLocaleString()}</strong></div>
                                                 <div><span className="text-slate-500 block">10% Comm</span><strong className="text-amber-400">PKR {audit.commissionAmount.toLocaleString()}</strong></div>
                                                 <div><span className="text-slate-500 block">90% Pool</span><strong className="text-sky-400">PKR {audit.winnerPoolAmount.toLocaleString()}</strong></div>
-                                                <div><span className="text-slate-500 block">Paid Out</span><strong className="text-emerald-400">PKR {audit.totalPaidOut.toLocaleString()}</strong></div>
+                                                <div><span className="text-slate-500 block">{isNoResultRefund ? 'Refunded' : 'Paid Out'}</span><strong className={isNoResultRefund ? 'text-sky-400' : 'text-emerald-400'}>PKR {(isNoResultRefund ? audit.totalCollection : audit.totalPaidOut).toLocaleString()}</strong></div>
                                                 <div><span className="text-slate-500 block">Winners</span><strong className="text-white">{audit.winnersCount}</strong></div>
                                             </div>
-                                            <div className="grid grid-cols-1 md:grid-cols-3 gap-2 text-[10px] font-mono">
+                                            {audit.candidateDigest && (
+                                                <div className="grid grid-cols-2 sm:grid-cols-5 gap-2 text-[10px] font-mono bg-slate-900/40 p-3 rounded-xl border border-white/5">
+                                                    <div><span className="text-slate-500 block">2nd Wallet Bal</span><strong className="text-amber-300">PKR {(audit.secondWalletBalance ?? 0).toLocaleString()}</strong></div>
+                                                    <div><span className="text-slate-500 block">90% Cap Pool</span><strong className="text-sky-300">PKR {(audit.availablePayoutPool ?? 0).toLocaleString()}</strong></div>
+                                                    <div><span className="text-slate-500 block">Solvent Numbers</span><strong className="text-sky-300">{audit.solventCandidatesCount ?? audit.eligibleCandidatesCount ?? 0} / {audit.totalCandidatesCount ?? 0}</strong></div>
+                                                    <div><span className="text-slate-500 block">Max-Winner Fair Pool</span><strong className="text-emerald-300">{audit.eligibleCandidatesCount ?? 0} ({audit.maxEligibleClients ?? 0} clients)</strong></div>
+                                                    <div><span className="text-slate-500 block">Selected Req Payout</span><strong className="text-white">PKR {(audit.selectedRequiredPayout ?? 0).toLocaleString()}</strong></div>
+                                                </div>
+                                            )}
+                                            <div className={`grid grid-cols-1 ${audit.candidateDigest ? 'md:grid-cols-2 lg:grid-cols-4' : 'md:grid-cols-3'} gap-2 text-[10px] font-mono`}>
                                                 <div className="bg-slate-900/50 p-2.5 rounded-xl border border-white/5">
                                                     <span className="text-[8px] text-slate-500 uppercase block">Draw Seed</span>
                                                     <span className="text-slate-300 break-all">{audit.drawSeed}</span>
@@ -825,6 +897,12 @@ const AdminPanel: React.FC<any> = ({
                                                     <span className="text-[8px] text-slate-500 uppercase block">Bets Digest</span>
                                                     <span className="text-slate-300 break-all">{audit.betsDigest}</span>
                                                 </div>
+                                                {audit.candidateDigest && (
+                                                    <div className="bg-slate-900/50 p-2.5 rounded-xl border border-white/5">
+                                                        <span className="text-[8px] text-slate-500 uppercase block">Solvency Digest</span>
+                                                        <span className="text-sky-300 break-all">{audit.candidateDigest}</span>
+                                                    </div>
+                                                )}
                                                 <div className="bg-slate-900/50 p-2.5 rounded-xl border border-white/5">
                                                     <span className="text-[8px] text-slate-500 uppercase block">Proof Hash</span>
                                                     <span className="text-emerald-400 break-all">{audit.proofHash}</span>
@@ -880,11 +958,11 @@ const AdminPanel: React.FC<any> = ({
                                         <tr key={bet.id} className="hover:bg-white/[0.02] transition-colors">
                                             <td className="p-6 text-slate-500 whitespace-nowrap">{new Date(bet.timestamp).toLocaleString([], { dateStyle: 'short', timeStyle: 'short' })}</td>
                                             <td className="p-6">
-                                                <p className="font-bold text-white uppercase">{users.find(u => u.id === bet.userId)?.name || bet.userId}</p>
+                                                <p className="font-bold text-white uppercase">{(users as User[]).find((u: User) => u.id === bet.userId)?.name || bet.userId}</p>
                                                 <p className="opacity-50">{bet.userId}</p>
                                             </td>
-                                            <td className="p-6 text-slate-400">{dealers.find(d => d.id === bet.dealerId)?.name || bet.dealerId}</td>
-                                            <td className="p-6 text-sky-400 font-black">{games.find(g => g.id === bet.gameId)?.name}</td>
+                                            <td className="p-6 text-slate-400">{(dealers as Dealer[]).find((d: Dealer) => d.id === bet.dealerId)?.name || bet.dealerId}</td>
+                                            <td className="p-6 text-sky-400 font-black">{(games as Game[]).find((g: Game) => g.id === bet.gameId)?.name}</td>
                                             <td className="p-6 text-slate-300 max-w-[150px] truncate">{bet.numbers.join(', ')}</td>
                                             <td className="p-6 text-right font-black text-white">PKR {bet.totalAmount.toLocaleString()}</td>
                                         </tr>
@@ -995,9 +1073,9 @@ const AdminPanel: React.FC<any> = ({
                     )}
                     <div className="bg-slate-900/60 border border-emerald-500/20 rounded-2xl p-4 flex flex-col sm:flex-row justify-between items-start sm:items-center gap-3">
                         <div>
-                            <p className="text-[10px] font-black text-emerald-400 uppercase tracking-widest">Automated CSPRNG Winner Selection Active</p>
+                            <p className="text-[10px] font-black text-emerald-400 uppercase tracking-widest">Solvency-Verified CSPRNG Winner Selection Active</p>
                             <p className="text-[11px] text-slate-400 mt-0.5">
-                                Winning numbers are generated independently after booking closes, locked with a SHA-256 audit proof, and settled automatically (10% Comm / 90% Winners).
+                                Evaluates all candidate numbers against the 90% winner pool and Second Wallet balance, preserves 10% commission, and picks uniformly via CSPRNG from the tier maximizing eligible winning clients (or refunds 100% if none are solvent).
                             </p>
                         </div>
                         <button
@@ -1012,6 +1090,7 @@ const AdminPanel: React.FC<any> = ({
                         {games.map((game: Game) => {
                             const hasFinalWinner = !!game.winningNumber && !game.winningNumber.endsWith('_');
                             const isPartialAK = !!game.winningNumber && game.winningNumber.endsWith('_');
+                            const isRefunded = game.drawStatus === 'NO_RESULT_REFUNDED';
                             const isPayoutApproved = !!game.payoutsApproved;
                             const isVisible = game.isVisible !== false;
                             const isOpen = !!game.isMarketOpen;
@@ -1050,7 +1129,9 @@ const AdminPanel: React.FC<any> = ({
                                     </div>
 
                                     <div className="mb-3 flex items-center justify-between">
-                                        {isPayoutApproved ? (
+                                        {isRefunded ? (
+                                            <span className="px-2.5 py-1 rounded-full bg-sky-500/10 border border-sky-500/20 text-sky-400 text-[9px] font-black uppercase tracking-wider">NO RESULT · REFUNDED</span>
+                                        ) : isPayoutApproved ? (
                                             <span className="px-2.5 py-1 rounded-full bg-emerald-500/10 border border-emerald-500/20 text-emerald-400 text-[9px] font-black uppercase tracking-wider">AUTO-SETTLED &amp; AUDITED</span>
                                         ) : isPartialAK ? (
                                             <span className="px-2.5 py-1 rounded-full bg-purple-500/10 border border-purple-500/20 text-purple-400 text-[9px] font-black uppercase tracking-wider">AWAITING AKC AUTO-DRAW</span>
@@ -1060,7 +1141,7 @@ const AdminPanel: React.FC<any> = ({
                                             <span className="px-2.5 py-1 rounded-full bg-sky-500/10 border border-sky-500/20 text-sky-400 text-[9px] font-black uppercase tracking-wider">CLOSED — AUTO-DRAW READY</span>
                                         )}
 
-                                        {!isPayoutApproved && !hasFinalWinner && !isPartialAK && (
+                                        {!isPayoutApproved && !hasFinalWinner && !isPartialAK && !isRefunded && (
                                             isOpen ? (
                                                 <button
                                                     type="button"
@@ -1082,7 +1163,13 @@ const AdminPanel: React.FC<any> = ({
                                     </div>
 
                                     <div className="bg-slate-950/60 rounded-2xl p-4 border border-white/5 text-center min-h-[110px] flex flex-col justify-center mb-4">
-                                        {hasFinalWinner || isPartialAK ? (
+                                        {isRefunded ? (
+                                            <div className="space-y-1">
+                                                <p className="text-[9px] font-black text-sky-400 uppercase tracking-widest">No-Result Refund Policy</p>
+                                                <p className="text-xl font-black text-sky-300 russo uppercase">NO RESULT</p>
+                                                <p className="text-[9px] text-slate-400 font-mono">100% client stakes refunded</p>
+                                            </div>
+                                        ) : hasFinalWinner || isPartialAK ? (
                                             <>
                                                 <p className="text-[9px] font-black text-emerald-500 uppercase tracking-widest mb-1">
                                                     {isPartialAK ? 'Open Digit (CSPRNG Locked)' : 'CSPRNG Verified Result'}
@@ -1112,7 +1199,7 @@ const AdminPanel: React.FC<any> = ({
                                     )}
 
                                     <div className="mt-auto pt-2">
-                                        {!hasFinalWinner && !isPartialAK ? (
+                                        {!hasFinalWinner && !isPartialAK && !isRefunded ? (
                                             <button 
                                                 type="button"
                                                 disabled={isOpen || isRunningThisDraw}
@@ -1121,19 +1208,23 @@ const AdminPanel: React.FC<any> = ({
                                             >
                                                 {isRunningThisDraw ? 'DRAWING...' : isOpen ? 'CLOSE MARKET TO AUTO-DRAW' : 'RUN AUTO-DRAW NOW'}
                                             </button>
-                                        ) : isPayoutApproved ? (
+                                        ) : isPayoutApproved || isRefunded ? (
                                             <button
                                                 type="button"
                                                 onClick={() => { setActiveTab('secondWallet'); setSecondReportSubTab('audits'); }}
-                                                className="w-full py-3.5 rounded-xl bg-emerald-500/10 border border-emerald-500/20 text-emerald-400 font-black text-[10px] uppercase tracking-widest hover:bg-emerald-500/20 transition-all"
+                                                className={`w-full py-3.5 rounded-xl border font-black text-[10px] uppercase tracking-widest transition-all ${
+                                                    isRefunded
+                                                        ? 'bg-sky-500/10 border-sky-500/20 text-sky-400 hover:bg-sky-500/20'
+                                                        : 'bg-emerald-500/10 border-emerald-500/20 text-emerald-400 hover:bg-emerald-500/20'
+                                                }`}
                                             >
-                                                LOCKED · VIEW AUDIT PROOF
+                                                {isRefunded ? 'REFUNDED · VIEW AUDIT PROOF' : 'LOCKED · VIEW AUDIT PROOF'}
                                             </button>
                                         ) : (
                                             <button
                                                 type="button"
                                                 disabled={isPartialAK}
-                                                onClick={() => approvePayouts(game.id)}
+                                                onClick={() => handleApprovePayouts(game)}
                                                 className="w-full py-3.5 rounded-xl bg-emerald-600 text-white font-black text-[10px] uppercase tracking-widest disabled:bg-slate-800 disabled:text-slate-500"
                                             >
                                                 {isPartialAK ? 'AWAITING AKC DRAW' : 'FINALIZE SETTLEMENT'}
@@ -1240,15 +1331,15 @@ const AdminPanel: React.FC<any> = ({
             <Modal isOpen={isFundingModalOpen} onClose={() => setIsFundingModalOpen(false)} title={`Wallet Access: ${selectedDealer?.name}`} themeColor="amber">
                 <DealerFundingForm 
                     dealer={selectedDealer} 
-                    onTopUp={async (amt) => { if(selectedDealer) await topUpDealerWallet(selectedDealer.id, amt); refreshAnalyticalData(); setIsFundingModalOpen(false); }} 
-                    onWithdraw={async (amt) => { if(selectedDealer) await withdrawFromDealerWallet(selectedDealer.id, amt); refreshAnalyticalData(); setIsFundingModalOpen(false); }} 
+                    onTopUp={async (amt) => { if (selectedDealer) await topUpDealerWallet(selectedDealer.id, amt); await refreshAnalyticalData(true); setIsFundingModalOpen(false); }} 
+                    onWithdraw={async (amt) => { if (selectedDealer) await withdrawFromDealerWallet(selectedDealer.id, amt); await refreshAnalyticalData(true); setIsFundingModalOpen(false); }} 
                 />
             </Modal>
 
             <Modal isOpen={isUserModalOpen} onClose={() => setIsUserModalOpen(false)} title="Edit User Node">
                 <UserForm user={selectedUser} onClose={() => setIsUserModalOpen(false)} onSave={async (u, id) => {
                     await fetchWithAuth(`/api/admin/users/${id}`, { method: 'PUT', body: JSON.stringify(u) });
-                    refreshAnalyticalData();
+                    await refreshAnalyticalData(true);
                 }} />
             </Modal>
 
@@ -1257,7 +1348,7 @@ const AdminPanel: React.FC<any> = ({
                     game={selectedGameForConfig} 
                     onSave={async (id, data) => {
                         await fetchWithAuth(`/api/admin/games/${id}`, { method: 'PUT', body: JSON.stringify(data) });
-                        refreshAnalyticalData();
+                        await refreshAnalyticalData(true);
                         setIsGameConfigModalOpen(false);
                     }} 
                 />
@@ -1335,37 +1426,76 @@ const AdminPanel: React.FC<any> = ({
 const GameConfigForm: React.FC<{ game?: Game; onSave: (id: string, data: any) => Promise<void> }> = ({ game, onSave }) => {
     const [name, setName] = useState(game?.name || '');
     const [drawTime, setDrawTime] = useState(game?.drawTime || '');
+    const [error, setError] = useState<string | null>(null);
+    const [isSaving, setIsSaving] = useState(false);
 
     const inputClass = "w-full bg-slate-950/50 border border-white/5 rounded-2xl p-4 text-white text-sm outline-none focus:border-red-500/50";
     const labelClass = "block text-[10px] font-black text-slate-500 uppercase tracking-widest mb-2";
 
+    const handleSubmit = async (e: React.FormEvent) => {
+        e.preventDefault();
+        if (!game) return;
+        if (!name.trim()) { setError('Market name is required.'); return; }
+        if (!/^([01]\d|2[0-3]):[0-5]\d$/.test(drawTime.trim())) { setError('Draw time must be in 24-hour HH:MM format.'); return; }
+        setError(null);
+        setIsSaving(true);
+        try {
+            await onSave(game.id, { name: name.trim(), drawTime: drawTime.trim() });
+        } catch (err: any) {
+            setError(err?.message || 'Failed to update market config.');
+        } finally {
+            setIsSaving(false);
+        }
+    };
+
     return (
-        <div className="space-y-6">
+        <form onSubmit={handleSubmit} className="space-y-6">
             <div className="flex justify-center mb-4">
                 <img src={getDynamicLogo(name)} alt="Preview" className="w-24 h-24 rounded-full border-4 border-slate-800 shadow-2xl" />
             </div>
             <div>
                 <label className={labelClass}>Market Name</label>
-                <input type="text" value={name} onChange={e => setName(e.target.value)} className={inputClass} placeholder="e.g. Ali Baba" />
+                <input type="text" value={name} onChange={e => setName(e.target.value)} className={inputClass} placeholder="e.g. Ali Baba" required />
             </div>
             <div>
                 <label className={labelClass}>Draw Time (24h Format)</label>
-                <input type="time" value={drawTime} onChange={e => setDrawTime(e.target.value)} className={inputClass} />
+                <input type="time" value={drawTime} onChange={e => setDrawTime(e.target.value)} className={inputClass} required />
             </div>
+            {error && <div className="p-3 rounded-xl bg-red-500/10 border border-red-500/20 text-red-400 text-xs font-bold">{error}</div>}
             <button 
-                onClick={() => game && onSave(game.id, { name, drawTime })}
-                className="w-full bg-red-600 hover:bg-red-500 text-white font-black py-4 rounded-2xl uppercase tracking-widest text-xs transition-all shadow-lg shadow-red-900/20"
+                type="submit"
+                disabled={isSaving}
+                className="w-full bg-red-600 hover:bg-red-500 disabled:opacity-50 text-white font-black py-4 rounded-2xl uppercase tracking-widest text-xs transition-all shadow-lg shadow-red-900/20"
             >
-                Sync Market Config
+                {isSaving ? 'Syncing...' : 'Sync Market Config'}
             </button>
-        </div>
+        </form>
     );
 };
 
 const DealerFundingForm: React.FC<{ dealer?: Dealer; onTopUp: (amt: number) => Promise<void>; onWithdraw: (amt: number) => Promise<void> }> = ({ dealer, onTopUp, onWithdraw }) => {
     const [amount, setAmount] = useState<number | ''>('');
+    const [error, setError] = useState<string | null>(null);
+    const [isProcessing, setIsProcessing] = useState(false);
     const inputClass = "w-full bg-slate-950/50 border border-white/5 rounded-2xl p-4 text-white text-sm outline-none";
     const labelClass = "block text-[10px] font-black text-slate-500 uppercase tracking-widest mb-2";
+
+    const execute = async (fn: (amt: number) => Promise<void>) => {
+        const amt = Number(amount);
+        if (!Number.isFinite(amt) || amt <= 0) {
+            setError('Enter a valid amount greater than 0.');
+            return;
+        }
+        setError(null);
+        setIsProcessing(true);
+        try {
+            await fn(amt);
+        } catch (err: any) {
+            setError(err?.message || 'Wallet transaction failed.');
+        } finally {
+            setIsProcessing(false);
+        }
+    };
 
     return (
         <div className="space-y-6">
@@ -1379,22 +1509,29 @@ const DealerFundingForm: React.FC<{ dealer?: Dealer; onTopUp: (amt: number) => P
                 <label className={labelClass}>Transaction Amount (PKR)</label>
                 <input 
                     type="number" 
+                    min="0.01"
+                    step="0.01"
                     value={amount} 
-                    onChange={e => setAmount(e.target.value === '' ? '' : parseFloat(e.target.value))} 
+                    onChange={e => setAmount(e.target.value === '' ? '' : (Number.isFinite(parseFloat(e.target.value)) ? parseFloat(e.target.value) : ''))} 
                     placeholder="Enter amount..."
                     className={inputClass} 
                 />
             </div>
+            {error && <div className="p-3 rounded-xl bg-red-500/10 border border-red-500/20 text-red-400 text-xs font-bold">{error}</div>}
             <div className="grid grid-cols-2 gap-4">
                 <button 
-                    onClick={() => amount && onTopUp(amount)}
-                    className="bg-emerald-600 hover:bg-emerald-500 text-white font-black py-4 rounded-2xl uppercase tracking-widest text-xs transition-all shadow-lg shadow-emerald-900/20"
+                    type="button"
+                    disabled={isProcessing}
+                    onClick={() => execute(onTopUp)}
+                    className="bg-emerald-600 hover:bg-emerald-500 disabled:opacity-50 text-white font-black py-4 rounded-2xl uppercase tracking-widest text-xs transition-all shadow-lg shadow-emerald-900/20"
                 >
                     Deposit
                 </button>
                 <button 
-                    onClick={() => amount && onWithdraw(amount)}
-                    className="bg-red-600 hover:bg-red-500 text-white font-black py-4 rounded-2xl uppercase tracking-widest text-xs transition-all shadow-lg shadow-red-900/20"
+                    type="button"
+                    disabled={isProcessing}
+                    onClick={() => execute(onWithdraw)}
+                    className="bg-red-600 hover:bg-red-500 disabled:opacity-50 text-white font-black py-4 rounded-2xl uppercase tracking-widest text-xs transition-all shadow-lg shadow-red-900/20"
                 >
                     Withdraw
                 </button>
@@ -1403,16 +1540,42 @@ const DealerFundingForm: React.FC<{ dealer?: Dealer; onTopUp: (amt: number) => P
     );
 };
 
-const LimitForm: React.FC<{ onSave: (limit: Partial<NumberLimit>) => void }> = ({ onSave }) => {
+const LimitForm: React.FC<{ onSave: (limit: Partial<NumberLimit>) => Promise<void> }> = ({ onSave }) => {
     const [gameType, setGameType] = useState<'2-digit' | '1-open' | '1-close'>('2-digit');
     const [numberValue, setNumberValue] = useState('');
     const [limitAmount, setLimitAmount] = useState('');
+    const [error, setError] = useState<string | null>(null);
+    const [isSaving, setIsSaving] = useState(false);
 
     const inputClass = "w-full bg-slate-950/50 border border-white/5 rounded-2xl p-4 text-white text-sm outline-none";
     const labelClass = "block text-[10px] font-black text-slate-500 uppercase tracking-widest mb-2";
 
+    const handleSubmit = async (e: React.FormEvent) => {
+        e.preventDefault();
+        const amt = parseFloat(limitAmount);
+        const cleanNum = numberValue.trim();
+        const isSingle = gameType === '1-open' || gameType === '1-close';
+        if (isSingle ? !/^\d$/.test(cleanNum) : !/^\d{2}$/.test(cleanNum)) {
+            setError(isSingle ? 'Enter a valid single digit (0-9).' : 'Enter a valid 2-digit number (00-99).');
+            return;
+        }
+        if (!Number.isFinite(amt) || amt <= 0) {
+            setError('Enter a valid max stake limit greater than 0.');
+            return;
+        }
+        setError(null);
+        setIsSaving(true);
+        try {
+            await onSave({ gameType, numberValue: cleanNum, limitAmount: amt });
+        } catch (err: any) {
+            setError(err?.message || 'Failed to save limit.');
+        } finally {
+            setIsSaving(false);
+        }
+    };
+
     return (
-        <div className="space-y-6">
+        <form onSubmit={handleSubmit} className="space-y-6">
             <div className="grid grid-cols-1 gap-4">
                 <div>
                     <label className={labelClass}>Game Type</label>
@@ -1428,27 +1591,33 @@ const LimitForm: React.FC<{ onSave: (limit: Partial<NumberLimit>) => void }> = (
                         type="text" 
                         value={numberValue} 
                         onChange={e => setNumberValue(e.target.value)} 
-                        placeholder="e.g. 14 or 1"
+                        placeholder={gameType === '2-digit' ? 'e.g. 14' : 'e.g. 1'}
                         className={inputClass} 
+                        required
                     />
                 </div>
                 <div>
                     <label className={labelClass}>Max Stake Limit (PKR)</label>
                     <input 
                         type="number" 
+                        min="0.01"
+                        step="0.01"
                         value={limitAmount} 
                         onChange={e => setLimitAmount(e.target.value)} 
                         className={inputClass} 
+                        required
                     />
                 </div>
             </div>
+            {error && <div className="p-3 rounded-xl bg-red-500/10 border border-red-500/20 text-red-400 text-xs font-bold">{error}</div>}
             <button 
-                onClick={() => onSave({ gameType, numberValue, limitAmount: parseFloat(limitAmount) })}
-                className="w-full bg-red-600 hover:bg-red-500 text-white font-black py-4 rounded-2xl uppercase tracking-widest text-xs"
+                type="submit"
+                disabled={isSaving}
+                className="w-full bg-red-600 hover:bg-red-500 disabled:opacity-50 text-white font-black py-4 rounded-2xl uppercase tracking-widest text-xs"
             >
-                Authorize Limit
+                {isSaving ? 'Saving...' : 'Authorize Limit'}
             </button>
-        </div>
+        </form>
     );
 };
 
@@ -1463,11 +1632,12 @@ const DealerForm: React.FC<{ dealer?: Dealer; onSave: (d: Dealer, originalId?: s
 
     const handleChange = (e: React.ChangeEvent<HTMLInputElement>) => {
         const { name, value, type } = e.target;
+        const parsedVal = type === 'number' ? (value === '' ? '' : (Number.isFinite(parseFloat(value)) ? parseFloat(value) : '')) : value;
         if (name.startsWith('prizeRates.')) {
             const key = name.split('.')[1];
-            setFormData({ ...formData, prizeRates: { ...formData.prizeRates, [key]: parseFloat(value) } });
+            setFormData({ ...formData, prizeRates: { ...formData.prizeRates, [key]: parsedVal } });
         } else {
-            setFormData({ ...formData, [name]: type === 'number' ? parseFloat(value) : value });
+            setFormData({ ...formData, [name]: parsedVal });
         }
     };
 
@@ -1476,7 +1646,16 @@ const DealerForm: React.FC<{ dealer?: Dealer; onSave: (d: Dealer, originalId?: s
         setError(null);
         setIsSaving(true);
         try {
-            await onSave(formData, dealer?.id);
+            const payload = {
+                ...formData,
+                commissionRate: Number(formData.commissionRate) || 0,
+                prizeRates: {
+                    oneDigitOpen: Number(formData.prizeRates?.oneDigitOpen) || 0,
+                    oneDigitClose: Number(formData.prizeRates?.oneDigitClose) || 0,
+                    twoDigit: Number(formData.prizeRates?.twoDigit) || 0,
+                }
+            };
+            await onSave(payload, dealer?.id);
             onClose();
         } catch (err: any) {
             setError(err?.message || 'Failed to save dealer profile.');
@@ -1493,15 +1672,15 @@ const DealerForm: React.FC<{ dealer?: Dealer; onSave: (d: Dealer, originalId?: s
             <div className="grid grid-cols-1 sm:grid-cols-2 gap-4">
                 <div><label className={labelClass}>Login ID</label><input name="id" value={formData.id} onChange={handleChange} className={inputClass} disabled={!!dealer} required /></div>
                 <div><label className={labelClass}>Display Name</label><input name="name" value={formData.name} onChange={handleChange} className={inputClass} required /></div>
-                <div><label className={labelClass}>Password</label><input type="text" name="password" value={formData.password} onChange={handleChange} className={inputClass} required /></div>
-                <div><label className={labelClass}>Comm. Rate (%)</label><input type="number" step="0.1" name="commissionRate" value={formData.commissionRate} onChange={handleChange} className={inputClass} required /></div>
+                <div><label className={labelClass}>Password</label><input type="text" name="password" value={formData.password} onChange={handleChange} className={inputClass} required={!dealer} /></div>
+                <div><label className={labelClass}>Comm. Rate (%)</label><input type="number" min="0" step="0.1" name="commissionRate" value={formData.commissionRate} onChange={handleChange} className={inputClass} required /></div>
             </div>
             <div className="bg-slate-950/40 p-6 rounded-3xl border border-white/5 space-y-4">
                 <p className="text-[10px] font-black text-red-500 uppercase tracking-[0.3em]">Authorized Prize Multipliers</p>
                 <div className="grid grid-cols-3 gap-4">
-                    <div><label className={labelClass}>2 Digit</label><input type="number" step="0.1" name="prizeRates.twoDigit" value={formData.prizeRates?.twoDigit ?? 900} onChange={handleChange} className={inputClass} /></div>
-                    <div><label className={labelClass}>1D Open</label><input type="number" step="0.1" name="prizeRates.oneDigitOpen" value={formData.prizeRates?.oneDigitOpen ?? 90} onChange={handleChange} className={inputClass} /></div>
-                    <div><label className={labelClass}>1D Close</label><input type="number" step="0.1" name="prizeRates.oneDigitClose" value={formData.prizeRates?.oneDigitClose ?? 90} onChange={handleChange} className={inputClass} /></div>
+                    <div><label className={labelClass}>2 Digit</label><input type="number" min="0" step="0.1" name="prizeRates.twoDigit" value={formData.prizeRates?.twoDigit ?? 900} onChange={handleChange} className={inputClass} /></div>
+                    <div><label className={labelClass}>1D Open</label><input type="number" min="0" step="0.1" name="prizeRates.oneDigitOpen" value={formData.prizeRates?.oneDigitOpen ?? 90} onChange={handleChange} className={inputClass} /></div>
+                    <div><label className={labelClass}>1D Close</label><input type="number" min="0" step="0.1" name="prizeRates.oneDigitClose" value={formData.prizeRates?.oneDigitClose ?? 90} onChange={handleChange} className={inputClass} /></div>
                 </div>
             </div>
             {error && (
@@ -1524,11 +1703,12 @@ const UserForm: React.FC<{ user?: User; onSave: (u: User, originalId?: string) =
 
     const handleChange = (e: React.ChangeEvent<HTMLInputElement>) => {
         const { name, value, type } = e.target;
+        const parsedVal = type === 'number' ? (value === '' ? '' : (Number.isFinite(parseFloat(value)) ? parseFloat(value) : '')) : value;
         if (name.startsWith('prizeRates.')) {
             const key = name.split('.')[1];
-            setFormData({ ...formData, prizeRates: { ...formData.prizeRates, [key]: parseFloat(value) } });
+            setFormData({ ...formData, prizeRates: { ...formData.prizeRates, [key]: parsedVal } });
         } else {
-            setFormData({ ...formData, [name]: type === 'number' ? parseFloat(value) : value });
+            setFormData({ ...formData, [name]: parsedVal });
         }
     };
 
@@ -1537,7 +1717,16 @@ const UserForm: React.FC<{ user?: User; onSave: (u: User, originalId?: string) =
         setError(null);
         setIsSaving(true);
         try {
-            await onSave(formData, user?.id);
+            const payload = {
+                ...formData,
+                commissionRate: Number(formData.commissionRate) || 0,
+                prizeRates: {
+                    oneDigitOpen: Number(formData.prizeRates?.oneDigitOpen) || 0,
+                    oneDigitClose: Number(formData.prizeRates?.oneDigitClose) || 0,
+                    twoDigit: Number(formData.prizeRates?.twoDigit) || 0,
+                }
+            };
+            await onSave(payload, user?.id);
             onClose();
         } catch (err: any) {
             setError(err?.message || 'Failed to update user profile.');
@@ -1553,15 +1742,15 @@ const UserForm: React.FC<{ user?: User; onSave: (u: User, originalId?: string) =
         <form onSubmit={handleSubmit} className="space-y-6">
             <div className="grid grid-cols-1 sm:grid-cols-2 gap-4">
                 <div><label className={labelClass}>User ID</label><input name="id" value={formData.id} className={inputClass} disabled /></div>
-                <div><label className={labelClass}>Name</label><input name="name" value={formData.name} onChange={handleChange} className={inputClass} /></div>
-                <div><label className={labelClass}>Comm. Rate (%)</label><input type="number" step="0.1" name="commissionRate" value={formData.commissionRate} onChange={handleChange} className={inputClass} /></div>
+                <div><label className={labelClass}>Name</label><input name="name" value={formData.name} onChange={handleChange} className={inputClass} required /></div>
+                <div><label className={labelClass}>Comm. Rate (%)</label><input type="number" min="0" step="0.1" name="commissionRate" value={formData.commissionRate} onChange={handleChange} className={inputClass} required /></div>
             </div>
             <div className="bg-slate-950/40 p-6 rounded-3xl border border-white/5 space-y-4">
                 <p className="text-[10px] font-black text-amber-500 uppercase tracking-[0.3em]">User Specific Prize Overrides</p>
                 <div className="grid grid-cols-3 gap-4">
-                    <div><label className={labelClass}>2 Digit</label><input type="number" step="0.1" name="prizeRates.twoDigit" value={formData.prizeRates?.twoDigit ?? 800} onChange={handleChange} className={inputClass} /></div>
-                    <div><label className={labelClass}>1D Open</label><input type="number" step="0.1" name="prizeRates.oneDigitOpen" value={formData.prizeRates?.oneDigitOpen ?? 80} onChange={handleChange} className={inputClass} /></div>
-                    <div><label className={labelClass}>1D Close</label><input type="number" step="0.1" name="prizeRates.oneDigitClose" value={formData.prizeRates?.oneDigitClose ?? 80} onChange={handleChange} className={inputClass} /></div>
+                    <div><label className={labelClass}>2 Digit</label><input type="number" min="0" step="0.1" name="prizeRates.twoDigit" value={formData.prizeRates?.twoDigit ?? 800} onChange={handleChange} className={inputClass} /></div>
+                    <div><label className={labelClass}>1D Open</label><input type="number" min="0" step="0.1" name="prizeRates.oneDigitOpen" value={formData.prizeRates?.oneDigitOpen ?? 80} onChange={handleChange} className={inputClass} /></div>
+                    <div><label className={labelClass}>1D Close</label><input type="number" min="0" step="0.1" name="prizeRates.oneDigitClose" value={formData.prizeRates?.oneDigitClose ?? 80} onChange={handleChange} className={inputClass} /></div>
                 </div>
             </div>
             {error && (

@@ -8,30 +8,29 @@ const DB_PATH = path.join(__dirname, 'database.sqlite');
 let db;
 
 // --- ROBUST PKT MARKET TIMING ENGINE ---
+const PKT_OFFSET_MS = 5 * 60 * 60 * 1000;
+
 function getGameCycle(drawTime) {
-    if (!drawTime || typeof drawTime !== 'string' || !drawTime.includes(':')) {
+    if (!drawTime || typeof drawTime !== 'string' || !/^([01]\d|2[0-3]):[0-5]\d$/.test(drawTime.trim())) {
         return { nowPKT: new Date(), cycleStartPKT: new Date(0), drawClosePKT: new Date(0) };
     }
 
-    const nowUTC = new Date();
-    const pktString = nowUTC.toLocaleString("en-US", { timeZone: "Asia/Karachi" });
-    const nowPKT = new Date(pktString);
+    const nowPKT = new Date(Date.now() + PKT_OFFSET_MS);
+    const [drawH, drawM] = drawTime.trim().split(':').map(Number);
 
-    const [drawH, drawM] = drawTime.split(':').map(Number);
+    // Current market cycle always starts at 4:00 PM PKT (using UTC fields of PKT-shifted timestamp)
+    const cycleStartPKT = new Date(nowPKT.getTime());
+    cycleStartPKT.setUTCHours(16, 0, 0, 0);
 
-    // Current market cycle always starts at 4:00 PM PKT
-    let cycleStartPKT = new Date(nowPKT);
-    cycleStartPKT.setHours(16, 0, 0, 0);
-
-    if (nowPKT.getHours() < 16) {
-        cycleStartPKT.setDate(cycleStartPKT.getDate() - 1);
+    if (nowPKT.getUTCHours() < 16) {
+        cycleStartPKT.setUTCDate(cycleStartPKT.getUTCDate() - 1);
     }
 
-    let drawClosePKT = new Date(cycleStartPKT);
-    drawClosePKT.setHours(drawH, drawM, 0, 0);
+    const drawClosePKT = new Date(cycleStartPKT.getTime());
+    drawClosePKT.setUTCHours(drawH, drawM, 0, 0);
 
     if (drawH < 16) {
-        drawClosePKT.setDate(drawClosePKT.getDate() + 1);
+        drawClosePKT.setUTCDate(drawClosePKT.getUTCDate() + 1);
     }
 
     return { nowPKT, cycleStartPKT, drawClosePKT };
@@ -39,9 +38,9 @@ function getGameCycle(drawTime) {
 
 function getCycleKey(drawTime) {
     const { cycleStartPKT } = getGameCycle(drawTime || '18:00');
-    const y = cycleStartPKT.getFullYear();
-    const m = String(cycleStartPKT.getMonth() + 1).padStart(2, '0');
-    const d = String(cycleStartPKT.getDate()).padStart(2, '0');
+    const y = cycleStartPKT.getUTCFullYear();
+    const m = String(cycleStartPKT.getUTCMonth() + 1).padStart(2, '0');
+    const d = String(cycleStartPKT.getUTCDate()).padStart(2, '0');
     return `${y}-${m}-${d}`;
 }
 
@@ -54,7 +53,7 @@ function isGameOpen(drawTime) {
 function isGameEffectiveOpen(game) {
     if (!game || !game.drawTime) return false;
     if (game.isManuallyClosed) return false;
-    if (game.winningNumber || game.payoutsApproved) return false;
+    if (game.winningNumber || game.payoutsApproved || game.drawStatus === 'NO_RESULT_REFUNDED') return false;
     return isGameOpen(game.drawTime);
 }
 
@@ -66,6 +65,7 @@ const connect = () => {
 
         try { db.prepare("ALTER TABLE games ADD COLUMN isVisible INTEGER DEFAULT 1").run(); } catch (e) {}
         try { db.prepare("ALTER TABLE games ADD COLUMN isManuallyClosed INTEGER NOT NULL DEFAULT 0").run(); } catch (e) {}
+        try { db.prepare("ALTER TABLE games ADD COLUMN drawStatus TEXT NOT NULL DEFAULT 'PENDING'").run(); } catch (e) {}
         try { db.prepare("ALTER TABLE admins ADD COLUMN secretWallet REAL NOT NULL DEFAULT 0").run(); } catch (e) {}
 
         let addedSecondWallet = false;
@@ -168,6 +168,18 @@ const connect = () => {
             } catch (e) {}
         }
 
+        // Additive schema upgrades for solvency evaluation & refund policy
+        try { db.prepare("ALTER TABLE game_settlements ADD COLUMN refundedAmount REAL NOT NULL DEFAULT 0").run(); } catch (e) {}
+        try { db.prepare("ALTER TABLE draw_audits ADD COLUMN secondWalletBalance REAL DEFAULT 0").run(); } catch (e) {}
+        try { db.prepare("ALTER TABLE draw_audits ADD COLUMN availablePayoutPool REAL DEFAULT 0").run(); } catch (e) {}
+        try { db.prepare("ALTER TABLE draw_audits ADD COLUMN solventCandidatesCount INTEGER DEFAULT 0").run(); } catch (e) {}
+        try { db.prepare("ALTER TABLE draw_audits ADD COLUMN maxEligibleClients INTEGER DEFAULT 0").run(); } catch (e) {}
+        try { db.prepare("ALTER TABLE draw_audits ADD COLUMN eligibleCandidatesCount INTEGER DEFAULT 0").run(); } catch (e) {}
+        try { db.prepare("ALTER TABLE draw_audits ADD COLUMN totalCandidatesCount INTEGER DEFAULT 0").run(); } catch (e) {}
+        try { db.prepare("ALTER TABLE draw_audits ADD COLUMN candidateDigest TEXT").run(); } catch (e) {}
+        try { db.prepare("ALTER TABLE draw_audits ADD COLUMN selectedRequiredPayout REAL DEFAULT 0").run(); } catch (e) {}
+        try { db.prepare("ALTER TABLE draw_audits ADD COLUMN policyOutcome TEXT DEFAULT 'SETTLED'").run(); } catch (e) {}
+
         console.log('[DB] Database connected.');
         return true;
     } catch (error) {
@@ -187,14 +199,21 @@ const isSchemaValid = () => {
     }
 };
 
-const getReservedUnsettledPool = () => {
+const getReservedUnsettledPool = (excludeGameId = null) => {
     if (!db) return 0;
-    const row = db.prepare(`
-        SELECT COALESCE(SUM(b.totalAmount), 0) as reserved
-        FROM bets b
-        JOIN games g ON g.id = b.gameId
-        WHERE COALESCE(g.payoutsApproved, 0) = 0
-    `).get();
+    const row = excludeGameId
+        ? db.prepare(`
+            SELECT COALESCE(SUM(b.totalAmount), 0) as reserved
+            FROM bets b
+            JOIN games g ON g.id = b.gameId
+            WHERE COALESCE(g.payoutsApproved, 0) = 0 AND g.id != ?
+        `).get(excludeGameId)
+        : db.prepare(`
+            SELECT COALESCE(SUM(b.totalAmount), 0) as reserved
+            FROM bets b
+            JOIN games g ON g.id = b.gameId
+            WHERE COALESCE(g.payoutsApproved, 0) = 0
+        `).get();
     return Math.round((Number(row?.reserved) || 0) * 100) / 100;
 };
 
@@ -220,6 +239,7 @@ const findAccountById = (id, table) => {
         } else {
             account.isManuallyClosed = !!account.isManuallyClosed;
             account.payoutsApproved = !!account.payoutsApproved;
+            account.drawStatus = account.drawStatus || (account.payoutsApproved ? 'SETTLED' : 'PENDING');
             account.isMarketOpen = isGameEffectiveOpen(account);
             account.isVisible = account.isVisible !== 0;
             const poolRow = db.prepare('SELECT COALESCE(SUM(totalAmount), 0) as totalPool FROM bets WHERE gameId = ?').get(account.id);
@@ -295,6 +315,7 @@ const getAllFromTable = (table, withLedger = false) => {
                 if (table === 'games' && acc.drawTime) {
                     acc.isManuallyClosed = !!acc.isManuallyClosed;
                     acc.payoutsApproved = !!acc.payoutsApproved;
+                    acc.drawStatus = acc.drawStatus || (acc.payoutsApproved ? 'SETTLED' : 'PENDING');
                     acc.isMarketOpen = isGameEffectiveOpen(acc);
                     acc.isVisible = acc.isVisible !== 0;
                     const totalPool = Math.round((gamePoolMap ? (gamePoolMap.get(acc.id) || 0) : 0) * 100) / 100;
@@ -328,7 +349,7 @@ const runInTransaction = (fn) => {
 
 const toggleGameVisibility = (id) => {
     const game = db.prepare('SELECT isVisible FROM games WHERE id = ?').get(id);
-    if (!game) return null;
+    if (!game) throw { status: 404, message: 'Market not found.' };
     const newStatus = game.isVisible ? 0 : 1;
     db.prepare('UPDATE games SET isVisible = ? WHERE id = ?').run(newStatus, id);
     return findAccountById(id, 'games');
@@ -337,8 +358,8 @@ const toggleGameVisibility = (id) => {
 const closeMarketManually = (id) => {
     const game = db.prepare('SELECT * FROM games WHERE id = ?').get(id);
     if (!game) throw { status: 404, message: 'Market not found.' };
-    if (game.winningNumber || game.payoutsApproved) {
-        throw { status: 400, message: 'Result has already been declared for this market.' };
+    if (game.winningNumber || game.payoutsApproved || game.drawStatus === 'NO_RESULT_REFUNDED') {
+        throw { status: 400, message: 'Result or refund has already been finalized for this market.' };
     }
     db.prepare('UPDATE games SET isManuallyClosed = 1 WHERE id = ?').run(id);
     return findAccountById(id, 'games');
@@ -347,8 +368,8 @@ const closeMarketManually = (id) => {
 const reopenMarketManually = (id) => {
     const game = db.prepare('SELECT * FROM games WHERE id = ?').get(id);
     if (!game) throw { status: 404, message: 'Market not found.' };
-    if (game.winningNumber || game.payoutsApproved) {
-        throw { status: 400, message: 'Cannot reopen a market after result declaration or settlement.' };
+    if (game.winningNumber || game.payoutsApproved || game.drawStatus === 'NO_RESULT_REFUNDED') {
+        throw { status: 400, message: 'Cannot reopen a market after result declaration, settlement, or refund.' };
     }
     if (!isGameOpen(game.drawTime)) {
         throw { status: 400, message: `Draw time (${game.drawTime} PKT) has already closed for this cycle.` };
@@ -512,13 +533,148 @@ const validateWinningNumberForGame = (game, rawNumber) => {
     return clean;
 };
 
+const DEFAULT_PRIZE_RATES = { oneDigitOpen: 90, oneDigitClose: 90, twoDigit: 900 };
+
+const getEffectiveMultiplier = (subGameType, userPrizeRates) => {
+    const rates = userPrizeRates || DEFAULT_PRIZE_RATES;
+    let rawRate;
+    if (subGameType === '1 Digit Open') {
+        rawRate = Number(rates.oneDigitOpen ?? DEFAULT_PRIZE_RATES.oneDigitOpen);
+    } else if (subGameType === '1 Digit Close') {
+        rawRate = Number(rates.oneDigitClose ?? DEFAULT_PRIZE_RATES.oneDigitClose);
+    } else {
+        rawRate = Number(rates.twoDigit ?? DEFAULT_PRIZE_RATES.twoDigit);
+    }
+    if (!Number.isFinite(rawRate) || rawRate <= 0) return 0;
+    // Prize rates in Aklasbela are expressed per PKR 10 unit (e.g. 900 => 90x, 90 => 9x)
+    return rawRate / 10;
+};
+
+const getGamePayoutBudget = (game) => {
+    const adminRow = db.prepare("SELECT id, secondWallet FROM admins WHERE LOWER(id) = 'guru'").get();
+    if (!adminRow) throw { status: 500, message: 'Admin Second Wallet unavailable.' };
+    const gameBets = db.prepare('SELECT * FROM bets WHERE gameId = ? ORDER BY timestamp ASC, id ASC').all(game.id).map(b => ({
+        ...b,
+        numbers: typeof b.numbers === 'string' ? JSON.parse(b.numbers) : b.numbers
+    }));
+    const totalCollection = Math.round(gameBets.reduce((s, b) => s + (Number(b.totalAmount) || 0), 0) * 100) / 100;
+    const commissionAmount = Math.round(totalCollection * 0.10 * 100) / 100;
+    const winnerPoolAmount = Math.round((totalCollection - commissionAmount) * 100) / 100;
+    const secondWalletBalance = Math.round((Number(adminRow.secondWallet) || 0) * 100) / 100;
+    const otherUnsettledReserved = getReservedUnsettledPool(game.id);
+    const secondWalletAvailableForGame = Math.max(0, Math.round((secondWalletBalance - otherUnsettledReserved - commissionAmount) * 100) / 100);
+    const availablePayoutPool = Math.max(0, Math.min(winnerPoolAmount, secondWalletAvailableForGame));
+
+    return {
+        adminRow,
+        gameBets,
+        totalCollection,
+        commissionAmount,
+        winnerPoolAmount,
+        secondWalletBalance,
+        otherUnsettledReserved,
+        secondWalletAvailableForGame,
+        availablePayoutPool
+    };
+};
+
+const buildUsersLookup = () => {
+    const map = {};
+    getAllFromTable('users').forEach(u => {
+        map[u.id] = u;
+        map[String(u.id).toLowerCase()] = u;
+    });
+    return map;
+};
+
+const computeCandidatePayoutForGame = (gameName, candidateWinningNumber, gameBets, allUsers) => {
+    const virtualGame = { name: gameName, winningNumber: candidateWinningNumber };
+    const payoutPlan = [];
+    const winningUserIds = new Set();
+    let totalRequiredPayout = 0;
+    let totalWinningStake = 0;
+
+    gameBets.forEach(bet => {
+        const user = allUsers[bet.userId] || allUsers[String(bet.userId || '').toLowerCase()];
+        if (!user) return;
+        const { matchedNumbers, winningStake } = getMatchingNumbersAndStakeForBet(bet, virtualGame);
+        if (winningStake <= 0) return;
+        const multiplier = getEffectiveMultiplier(bet.subGameType, user.prizeRates);
+        const userPrize = Math.round(winningStake * multiplier * 100) / 100;
+        totalWinningStake = Math.round((totalWinningStake + winningStake) * 100) / 100;
+        if (userPrize > 0) {
+            totalRequiredPayout = Math.round((totalRequiredPayout + userPrize) * 100) / 100;
+            winningUserIds.add(String(user.id).toLowerCase());
+            payoutPlan.push({ bet, user, matchedNumbers, winningStake, multiplier, userPrize });
+        }
+    });
+
+    return {
+        totalRequiredPayout,
+        totalWinningStake,
+        winnersCount: payoutPlan.length,
+        eligibleClientsCount: winningUserIds.size,
+        payoutPlan
+    };
+};
+
+const evaluateCandidatesSolvency = (gameName, gameBets, allUsers, availablePayoutPool, candidateNumbers) => {
+    const baseEvaluations = candidateNumbers.map(candidateNumber => {
+        const { totalRequiredPayout, winnersCount, eligibleClientsCount } = computeCandidatePayoutForGame(gameName, candidateNumber, gameBets, allUsers);
+        const solvent = totalRequiredPayout <= availablePayoutPool;
+        return {
+            number: candidateNumber,
+            requiredPayout: totalRequiredPayout,
+            winnersCount,
+            eligibleClientsCount,
+            solvent
+        };
+    });
+
+    const solventCandidates = baseEvaluations.filter(e => e.solvent);
+    const maxEligibleClients = solventCandidates.length > 0
+        ? Math.max(...solventCandidates.map(e => e.eligibleClientsCount))
+        : 0;
+
+    // Maximize eligible winning clients within the 90% / Second Wallet pool,
+    // while keeping every tied maximum-winner solvent number in a fair uniform CSPRNG pool.
+    const evaluations = baseEvaluations.map(e => ({
+        ...e,
+        eligible: e.solvent && e.eligibleClientsCount === maxEligibleClients
+    }));
+    const eligibleCandidates = evaluations.filter(e => e.eligible);
+
+    const candidateDigest = crypto
+        .createHash('sha256')
+        .update(JSON.stringify(evaluations.map(e => ({
+            n: e.number,
+            p: e.requiredPayout,
+            w: e.winnersCount,
+            c: e.eligibleClientsCount,
+            ok: e.solvent,
+            top: e.eligible
+        }))))
+        .digest('hex');
+
+    return {
+        evaluations,
+        solventCandidates,
+        solventCandidatesCount: solventCandidates.length,
+        maxEligibleClients,
+        eligibleCandidates,
+        eligibleCandidatesCount: eligibleCandidates.length,
+        totalCandidatesCount: evaluations.length,
+        candidateDigest
+    };
+};
+
 const settleGamePayoutsInternal = (gameId, verifiedBy = 'Guru') => {
     const game = db.prepare('SELECT * FROM games WHERE id = ?').get(gameId);
     if (!game || !game.winningNumber || game.winningNumber.endsWith('_')) {
         return null;
     }
-    if (game.payoutsApproved) {
-        throw { status: 409, message: `Duplicate settlement blocked: ${game.name} has already been settled.` };
+    if (game.payoutsApproved || game.drawStatus === 'NO_RESULT_REFUNDED') {
+        throw { status: 409, message: `Duplicate settlement blocked: ${game.name} has already been settled or refunded.` };
     }
 
     const cycleKey = getCycleKey(game.drawTime);
@@ -527,65 +683,36 @@ const settleGamePayoutsInternal = (gameId, verifiedBy = 'Guru') => {
         throw { status: 409, message: `Duplicate settlement blocked: ${game.name} (${cycleKey}) already has a settlement record.` };
     }
 
-    const gameBets = db.prepare('SELECT * FROM bets WHERE gameId = ? ORDER BY timestamp ASC').all(gameId).map(b => ({
-        ...b,
-        numbers: JSON.parse(b.numbers)
-    }));
-    const allUsers = Object.fromEntries(getAllFromTable('users').map(u => [u.id, u]));
-    const adminRow = db.prepare("SELECT id, secondWallet FROM admins WHERE LOWER(id) = 'guru'").get();
-    if (!adminRow) throw { status: 500, message: 'Admin wallet account unavailable.' };
+    const allUsers = buildUsersLookup();
+    const budget = getGamePayoutBudget(game);
+    const {
+        adminRow,
+        gameBets,
+        totalCollection,
+        commissionAmount,
+        winnerPoolAmount,
+        secondWalletBalance,
+        availablePayoutPool
+    } = budget;
 
-    const totalCollection = Math.round(gameBets.reduce((s, b) => s + (Number(b.totalAmount) || 0), 0) * 100) / 100;
-    const commissionAmount = Math.round(totalCollection * 0.10 * 100) / 100;
-    const winnerPoolAmount = Math.round((totalCollection - commissionAmount) * 100) / 100;
+    const { totalRequiredPayout, payoutPlan } = computeCandidatePayoutForGame(game.name, game.winningNumber, gameBets, allUsers);
 
-    const winningEntries = [];
-    gameBets.forEach(bet => {
-        const { matchedNumbers, winningStake } = getMatchingNumbersAndStakeForBet(bet, game);
-        if (winningStake > 0) {
-            winningEntries.push({ bet, matchedNumbers, winningStake });
-        }
-    });
-
-    const validWinningEntries = winningEntries.filter(({ bet }) => !!allUsers[bet.userId]);
-    const totalWinningStake = validWinningEntries.reduce((sum, entry) => sum + entry.winningStake, 0);
-
-    const settledAt = new Date().toISOString();
-    const settlementId = uuidv4();
-
-    // Pre-compute exact payouts across all valid winning clients so totalPaidOut equals winnerPoolAmount
-    const payoutPlan = [];
-    let totalPaidOut = 0;
-    if (totalWinningStake > 0 && winnerPoolAmount > 0) {
-        let distributed = 0;
-        validWinningEntries.forEach(({ bet, matchedNumbers, winningStake }, index) => {
-            const user = allUsers[bet.userId];
-            const isLast = index === validWinningEntries.length - 1;
-            const userPrize = isLast
-                ? Math.round((winnerPoolAmount - distributed) * 100) / 100
-                : Math.round(((winningStake / totalWinningStake) * winnerPoolAmount) * 100) / 100;
-            if (userPrize > 0) {
-                distributed = Math.round((distributed + userPrize) * 100) / 100;
-                payoutPlan.push({ bet, user, matchedNumbers, winningStake, userPrize });
-            }
-        });
-        totalPaidOut = distributed;
-    }
-
-    const unclaimedRetained = Math.round((winnerPoolAmount - totalPaidOut) * 100) / 100;
-    const currentSecondWallet = Number(adminRow.secondWallet) || 0;
-    if (totalPaidOut > currentSecondWallet) {
+    if (totalRequiredPayout > availablePayoutPool || totalRequiredPayout > secondWalletBalance) {
         throw {
             status: 400,
-            message: `Settlement halted: Second Wallet balance (PKR ${currentSecondWallet.toLocaleString()}) is below required winner payouts (PKR ${totalPaidOut.toLocaleString()}).`
+            message: `Settlement halted: Required payout (PKR ${totalRequiredPayout.toLocaleString()}) exceeds available 90% / Second Wallet pool (PKR ${availablePayoutPool.toLocaleString()}).`
         };
     }
 
-    // Lock settlement in DB first (enforces UNIQUE(gameId, cycleKey))
+    const totalPaidOut = Math.round(totalRequiredPayout * 100) / 100;
+    const unclaimedRetained = Math.max(0, Math.round((winnerPoolAmount - totalPaidOut) * 100) / 100);
+    const settledAt = new Date().toISOString();
+    const settlementId = uuidv4();
+
     db.prepare(`
         INSERT INTO game_settlements
-        (id, gameId, gameName, drawTime, cycleKey, winningNumber, totalCollection, commissionRate, commissionAmount, winnerPoolAmount, totalPaidOut, unclaimedRetained, winnersCount, status, verifiedBy, settledAt)
-        VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+        (id, gameId, gameName, drawTime, cycleKey, winningNumber, totalCollection, commissionRate, commissionAmount, winnerPoolAmount, totalPaidOut, unclaimedRetained, refundedAmount, winnersCount, status, verifiedBy, settledAt)
+        VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
     `).run(
         settlementId,
         game.id,
@@ -599,6 +726,7 @@ const settleGamePayoutsInternal = (gameId, verifiedBy = 'Guru') => {
         winnerPoolAmount,
         totalPaidOut,
         unclaimedRetained,
+        0,
         payoutPlan.length,
         'SETTLED',
         verifiedBy,
@@ -628,7 +756,7 @@ const settleGamePayoutsInternal = (gameId, verifiedBy = 'Guru') => {
             game.winningNumber,
             settledAt
         );
-        addLedgerEntry(user.id, 'USER', `Winner Payout (90% Pool): ${game.name} #${game.winningNumber}`, 0, userPrize);
+        addLedgerEntry(user.id, 'USER', `Winner Payout (${game.name} #${game.winningNumber})`, 0, userPrize);
         addSecondWalletTransaction({
             adminId: adminRow.id,
             gameId: game.id,
@@ -638,7 +766,7 @@ const settleGamePayoutsInternal = (gameId, verifiedBy = 'Guru') => {
             betId: bet.id,
             settlementId,
             txType: 'WINNER_PAYOUT',
-            description: `90% Winner Payout: ${game.name} #${game.winningNumber} -> ${user.name}`,
+            description: `Winner Payout: ${game.name} #${game.winningNumber} -> ${user.name}`,
             grossAmount: userPrize,
             debit: userPrize,
             credit: 0
@@ -666,15 +794,79 @@ const settleGamePayoutsInternal = (gameId, verifiedBy = 'Guru') => {
             gameName: game.name,
             settlementId,
             txType: 'UNCLAIMED_RETENTION',
-            description: `Unclaimed 90% Pool Retained (No Winners): ${game.name} #${game.winningNumber}`,
+            description: `Unclaimed 90% Pool Retained: ${game.name} #${game.winningNumber}`,
             grossAmount: unclaimedRetained,
             debit: 0,
             credit: 0
         });
     }
 
-    db.prepare('UPDATE games SET payoutsApproved = 1, isManuallyClosed = 1 WHERE id = ?').run(gameId);
+    db.prepare("UPDATE games SET payoutsApproved = 1, isManuallyClosed = 1, drawStatus = 'SETTLED' WHERE id = ?").run(gameId);
 
+    return db.prepare('SELECT * FROM game_settlements WHERE id = ?').get(settlementId);
+};
+
+const refundGameNoResultInternal = ({ game, gameBets, allUsers, adminRow, triggeredBy, totalCollection }) => {
+    const cycleKey = getCycleKey(game.drawTime);
+    const existingSettlement = db.prepare('SELECT id FROM game_settlements WHERE gameId = ? AND cycleKey = ?').get(game.id, cycleKey);
+    if (existingSettlement) {
+        throw { status: 409, message: `Duplicate settlement blocked: ${game.name} (${cycleKey}) already finalized.` };
+    }
+
+    const settledAt = new Date().toISOString();
+    const settlementId = uuidv4();
+    const refundedTotal = Math.round(totalCollection * 100) / 100;
+
+    db.prepare(`
+        INSERT INTO game_settlements
+        (id, gameId, gameName, drawTime, cycleKey, winningNumber, totalCollection, commissionRate, commissionAmount, winnerPoolAmount, totalPaidOut, unclaimedRetained, refundedAmount, winnersCount, status, verifiedBy, settledAt)
+        VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+    `).run(
+        settlementId,
+        game.id,
+        game.name,
+        game.drawTime,
+        cycleKey,
+        'NO_RESULT',
+        refundedTotal,
+        0.10,
+        0,
+        0,
+        0,
+        0,
+        refundedTotal,
+        0,
+        'NO_RESULT_REFUNDED',
+        triggeredBy,
+        settledAt
+    );
+
+    gameBets.forEach(bet => {
+        const user = allUsers[bet.userId];
+        const refundAmt = Math.round((Number(bet.totalAmount) || 0) * 100) / 100;
+        if (!user || refundAmt <= 0) return;
+
+        addLedgerEntry(user.id, 'USER', `No-Result Refund: ${game.name} (Insufficient Solvency Pool)`, 0, refundAmt);
+        const latestSw = db.prepare('SELECT secondWallet FROM admins WHERE id = ?').get(adminRow.id);
+        const swBal = Number(latestSw?.secondWallet) || 0;
+        const swDebit = Math.min(refundAmt, swBal);
+        addSecondWalletTransaction({
+            adminId: adminRow.id,
+            gameId: game.id,
+            gameName: game.name,
+            userId: user.id,
+            userName: user.name,
+            betId: bet.id,
+            settlementId,
+            txType: 'REFUND',
+            description: `No-Result Refund (${game.name}): ${user.name} (${bet.subGameType})`,
+            grossAmount: refundAmt,
+            debit: swDebit,
+            credit: 0
+        });
+    });
+
+    db.prepare("UPDATE games SET winningNumber = NULL, payoutsApproved = 1, isManuallyClosed = 1, drawStatus = 'NO_RESULT_REFUNDED' WHERE id = ?").run(game.id);
     return db.prepare('SELECT * FROM game_settlements WHERE id = ?').get(settlementId);
 };
 
@@ -693,17 +885,11 @@ const computeBetsDigest = (gameBets) => {
     return crypto.createHash('sha256').update(JSON.stringify(canonical)).digest('hex');
 };
 
-const computeDrawProofHash = ({ gameId, cycleKey, drawStage, drawSeed, winningNumber, betsDigest, generatedAt }) => {
-    const payload = `${gameId}|${cycleKey}|${drawStage}|${drawSeed}|${winningNumber}|${betsDigest}|${generatedAt}`;
+const computeDrawProofHash = ({ gameId, cycleKey, drawStage, drawSeed, winningNumber, betsDigest, candidateDigest = null, availablePayoutPool = 0, generatedAt }) => {
+    const payload = candidateDigest
+        ? `${gameId}|${cycleKey}|${drawStage}|${drawSeed}|${winningNumber}|${betsDigest}|${candidateDigest}|${Math.round((Number(availablePayoutPool) || 0) * 100) / 100}|${generatedAt}`
+        : `${gameId}|${cycleKey}|${drawStage}|${drawSeed}|${winningNumber}|${betsDigest}|${generatedAt}`;
     return crypto.createHash('sha256').update(payload).digest('hex');
-};
-
-const generateIndependentWinningNumber = (gameName) => {
-    // Generated strictly via CSPRNG before inspecting any client bets or stakes
-    if (gameName === 'AK' || gameName === 'AKC') {
-        return String(crypto.randomInt(0, 10));
-    }
-    return String(crypto.randomInt(0, 100)).padStart(2, '0');
 };
 
 const recordDrawAudit = ({
@@ -711,7 +897,7 @@ const recordDrawAudit = ({
     cycleKey,
     drawStage = 'FINAL',
     winningNumber,
-    generationMode = 'AUTO_CSPRNG',
+    generationMode = 'AUTO_CSPRNG_SOLVENCY',
     drawSeed,
     betsDigest,
     participatingBetsCount = 0,
@@ -721,9 +907,19 @@ const recordDrawAudit = ({
     totalPaidOut = 0,
     unclaimedRetained = 0,
     winnersCount = 0,
+    secondWalletBalance = 0,
+    availablePayoutPool = 0,
+    solventCandidatesCount = 0,
+    maxEligibleClients = 0,
+    eligibleCandidatesCount = 0,
+    totalCandidatesCount = 0,
+    candidateDigest = null,
+    selectedRequiredPayout = 0,
+    policyOutcome = 'SETTLED',
     settlementId = null
 }) => {
     const generatedAt = new Date().toISOString();
+    const roundedAvailablePool = Math.round((Number(availablePayoutPool) || 0) * 100) / 100;
     const proofHash = computeDrawProofHash({
         gameId: game.id,
         cycleKey,
@@ -731,13 +927,15 @@ const recordDrawAudit = ({
         drawSeed,
         winningNumber,
         betsDigest,
+        candidateDigest,
+        availablePayoutPool: roundedAvailablePool,
         generatedAt
     });
     const auditId = uuidv4();
     db.prepare(`
         INSERT INTO draw_audits
-        (id, gameId, gameName, cycleKey, drawStage, winningNumber, generationMode, drawSeed, betsDigest, proofHash, participatingBetsCount, totalCollection, commissionAmount, winnerPoolAmount, totalPaidOut, unclaimedRetained, winnersCount, settlementId, generatedAt)
-        VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+        (id, gameId, gameName, cycleKey, drawStage, winningNumber, generationMode, drawSeed, betsDigest, proofHash, participatingBetsCount, totalCollection, commissionAmount, winnerPoolAmount, totalPaidOut, unclaimedRetained, winnersCount, secondWalletBalance, availablePayoutPool, solventCandidatesCount, maxEligibleClients, eligibleCandidatesCount, totalCandidatesCount, candidateDigest, selectedRequiredPayout, policyOutcome, settlementId, generatedAt)
+        VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
     `).run(
         auditId,
         game.id,
@@ -756,11 +954,23 @@ const recordDrawAudit = ({
         Math.round((Number(totalPaidOut) || 0) * 100) / 100,
         Math.round((Number(unclaimedRetained) || 0) * 100) / 100,
         winnersCount,
+        Math.round((Number(secondWalletBalance) || 0) * 100) / 100,
+        roundedAvailablePool,
+        solventCandidatesCount,
+        maxEligibleClients,
+        eligibleCandidatesCount,
+        totalCandidatesCount,
+        candidateDigest,
+        Math.round((Number(selectedRequiredPayout) || 0) * 100) / 100,
+        policyOutcome,
         settlementId,
         generatedAt
     );
     return db.prepare('SELECT * FROM draw_audits WHERE id = ?').get(auditId);
 };
+
+const ALL_TWO_DIGIT_NUMBERS = Array.from({ length: 100 }, (_, i) => String(i).padStart(2, '0'));
+const ALL_SINGLE_DIGITS = Array.from({ length: 10 }, (_, i) => String(i));
 
 const executeAutomatedDrawForGame = (gameId, triggeredBy = 'AUTO_SCHEDULER') => {
     let finalGame = null;
@@ -771,8 +981,8 @@ const executeAutomatedDrawForGame = (gameId, triggeredBy = 'AUTO_SCHEDULER') => 
         const game = db.prepare('SELECT * FROM games WHERE id = ?').get(gameId);
         if (!game) throw { status: 404, message: 'Market not found.' };
 
-        if (game.payoutsApproved || (game.winningNumber && !game.winningNumber.endsWith('_'))) {
-            throw { status: 409, message: `Duplicate draw blocked: ${game.name} already has a verified automated result.` };
+        if (game.payoutsApproved || game.drawStatus === 'NO_RESULT_REFUNDED' || (game.winningNumber && !game.winningNumber.endsWith('_'))) {
+            throw { status: 409, message: `Duplicate draw blocked: ${game.name} already has a finalized draw or refund.` };
         }
 
         const isPartialAK = game.name === 'AK' && !!game.winningNumber && game.winningNumber.endsWith('_');
@@ -780,160 +990,453 @@ const executeAutomatedDrawForGame = (gameId, triggeredBy = 'AUTO_SCHEDULER') => 
             throw { status: 400, message: `Market "${game.name}" is still open for betting. Automated draw triggers after market close.` };
         }
 
+        const allUsers = buildUsersLookup();
         const cycleKey = getCycleKey(game.drawTime);
-
-        if (isPartialAK) {
-            const akcGame = db.prepare("SELECT * FROM games WHERE name = 'AKC'").get();
-            if (!akcGame || !akcGame.winningNumber || !/^\d$/.test(akcGame.winningNumber)) {
-                throw { status: 400, message: `AK open digit (${game.winningNumber.slice(0, 1)}) is locked. Waiting for AKC close digit.` };
-            }
-            const akBets = db.prepare('SELECT * FROM bets WHERE gameId = ? ORDER BY timestamp ASC, id ASC').all(game.id);
-            const akBetsDigest = computeBetsDigest(akBets);
-            const combined = game.winningNumber.slice(0, 1) + akcGame.winningNumber;
-            db.prepare('UPDATE games SET winningNumber = ?, isManuallyClosed = 1 WHERE id = ?').run(combined, game.id);
-            settlement = settleGamePayoutsInternal(game.id, triggeredBy);
-            audit = recordDrawAudit({
-                game,
-                cycleKey,
-                drawStage: 'FINAL',
-                winningNumber: combined,
-                generationMode: 'AUTO_CSPRNG',
-                drawSeed: `AK_OPEN(${game.winningNumber.slice(0, 1)})+AKC(${akcGame.winningNumber})`,
-                betsDigest: akBetsDigest,
-                participatingBetsCount: akBets.length,
-                totalCollection: settlement?.totalCollection || 0,
-                commissionAmount: settlement?.commissionAmount || 0,
-                winnerPoolAmount: settlement?.winnerPoolAmount || 0,
-                totalPaidOut: settlement?.totalPaidOut || 0,
-                unclaimedRetained: settlement?.unclaimedRetained || 0,
-                winnersCount: settlement?.winnersCount || 0,
-                settlementId: settlement?.id || null
-            });
-            finalGame = findAccountById(gameId, 'games');
-            return;
-        }
-
-        // 1. Independently generate CSPRNG seed & winning number BEFORE reading bets
+        const budget = getGamePayoutBudget(game);
+        const betsDigest = computeBetsDigest(budget.gameBets);
         const drawSeed = crypto.randomBytes(16).toString('hex');
-        const generatedNumber = generateIndependentWinningNumber(game.name);
 
-        // 2. Snapshot participating bets and digest AFTER number generation
-        const gameBets = db.prepare('SELECT * FROM bets WHERE gameId = ? ORDER BY timestamp ASC, id ASC').all(gameId);
-        const betsDigest = computeBetsDigest(gameBets);
-        const totalCollection = Math.round(gameBets.reduce((s, b) => s + (Number(b.totalAmount) || 0), 0) * 100) / 100;
-        const projectedCommission = Math.round(totalCollection * 0.10 * 100) / 100;
-        const projectedWinnerPool = Math.round((totalCollection - projectedCommission) * 100) / 100;
+        // Helper to resolve AK when both open digit & AKC close digit are known
+        const resolveCombinedAK = (akGameRow, openDigit, closeDigit, seedContext) => {
+            const akCycleKey = getCycleKey(akGameRow.drawTime);
+            const akBudget = getGamePayoutBudget(akGameRow);
+            const akBetsDigest = computeBetsDigest(akBudget.gameBets);
+            const combined = `${openDigit}${closeDigit}`;
+            const akSolvency = evaluateCandidatesSolvency(akGameRow.name, akBudget.gameBets, allUsers, akBudget.availablePayoutPool, ALL_TWO_DIGIT_NUMBERS);
+            const payoutInfo = computeCandidatePayoutForGame(akGameRow.name, combined, akBudget.gameBets, allUsers);
 
-        if (game.name === 'AK') {
-            audit = recordDrawAudit({
-                game,
-                cycleKey,
-                drawStage: 'OPEN_DIGIT',
-                winningNumber: generatedNumber,
-                generationMode: 'AUTO_CSPRNG',
-                drawSeed,
-                betsDigest,
-                participatingBetsCount: gameBets.length,
-                totalCollection,
-                commissionAmount: projectedCommission,
-                winnerPoolAmount: projectedWinnerPool,
-                totalPaidOut: 0,
-                unclaimedRetained: 0,
-                winnersCount: 0,
-                settlementId: null
-            });
-
-            const akcGame = db.prepare("SELECT * FROM games WHERE name = 'AKC'").get();
-            if (akcGame && akcGame.winningNumber && /^\d$/.test(akcGame.winningNumber)) {
-                const combined = generatedNumber + akcGame.winningNumber;
-                db.prepare('UPDATE games SET winningNumber = ?, isManuallyClosed = 1 WHERE id = ?').run(combined, gameId);
-                settlement = settleGamePayoutsInternal(gameId, triggeredBy);
-                audit = recordDrawAudit({
-                    game,
-                    cycleKey,
-                    drawStage: 'FINAL',
-                    winningNumber: combined,
-                    generationMode: 'AUTO_CSPRNG',
-                    drawSeed: `AK_OPEN(${drawSeed})+AKC(${akcGame.winningNumber})`,
-                    betsDigest,
-                    participatingBetsCount: gameBets.length,
-                    totalCollection: settlement?.totalCollection || 0,
-                    commissionAmount: settlement?.commissionAmount || 0,
-                    winnerPoolAmount: settlement?.winnerPoolAmount || 0,
-                    totalPaidOut: settlement?.totalPaidOut || 0,
-                    unclaimedRetained: settlement?.unclaimedRetained || 0,
-                    winnersCount: settlement?.winnersCount || 0,
-                    settlementId: settlement?.id || null
-                });
-            } else {
-                db.prepare('UPDATE games SET winningNumber = ?, isManuallyClosed = 1 WHERE id = ?').run(`${generatedNumber}_`, gameId);
-            }
-        } else if (game.name === 'AKC') {
-            db.prepare('UPDATE games SET winningNumber = ?, isManuallyClosed = 1 WHERE id = ?').run(generatedNumber, gameId);
-            settlement = settleGamePayoutsInternal(gameId, triggeredBy);
-            audit = recordDrawAudit({
-                game,
-                cycleKey,
-                drawStage: 'FINAL',
-                winningNumber: generatedNumber,
-                generationMode: 'AUTO_CSPRNG',
-                drawSeed,
-                betsDigest,
-                participatingBetsCount: gameBets.length,
-                totalCollection: settlement?.totalCollection || 0,
-                commissionAmount: settlement?.commissionAmount || 0,
-                winnerPoolAmount: settlement?.winnerPoolAmount || 0,
-                totalPaidOut: settlement?.totalPaidOut || 0,
-                unclaimedRetained: settlement?.unclaimedRetained || 0,
-                winnersCount: settlement?.winnersCount || 0,
-                settlementId: settlement?.id || null
-            });
-
-            const akGame = db.prepare("SELECT * FROM games WHERE name = 'AK'").get();
-            if (akGame && akGame.winningNumber && akGame.winningNumber.endsWith('_') && !akGame.payoutsApproved) {
-                const akOpenDigit = akGame.winningNumber.slice(0, 1);
-                const akCombined = akOpenDigit + generatedNumber;
-                const akCycleKey = getCycleKey(akGame.drawTime);
-                const akBets = db.prepare('SELECT * FROM bets WHERE gameId = ? ORDER BY timestamp ASC, id ASC').all(akGame.id);
-                const akBetsDigest = computeBetsDigest(akBets);
-                db.prepare("UPDATE games SET winningNumber = ?, isManuallyClosed = 1 WHERE id = ?").run(akCombined, akGame.id);
-                const akSettlement = settleGamePayoutsInternal(akGame.id, triggeredBy);
-                recordDrawAudit({
-                    game: akGame,
+            if (payoutInfo.totalRequiredPayout <= akBudget.availablePayoutPool) {
+                db.prepare("UPDATE games SET winningNumber = ?, isManuallyClosed = 1, drawStatus = 'SETTLED' WHERE id = ?").run(combined, akGameRow.id);
+                const akSettlement = settleGamePayoutsInternal(akGameRow.id, triggeredBy);
+                const akAudit = recordDrawAudit({
+                    game: akGameRow,
                     cycleKey: akCycleKey,
                     drawStage: 'FINAL',
-                    winningNumber: akCombined,
-                    generationMode: 'AUTO_CSPRNG',
-                    drawSeed: `AK_OPEN(${akOpenDigit})+AKC(${drawSeed})`,
+                    winningNumber: combined,
+                    generationMode: 'AUTO_CSPRNG_SOLVENCY',
+                    drawSeed: seedContext,
                     betsDigest: akBetsDigest,
-                    participatingBetsCount: akBets.length,
+                    participatingBetsCount: akBudget.gameBets.length,
                     totalCollection: akSettlement?.totalCollection || 0,
                     commissionAmount: akSettlement?.commissionAmount || 0,
                     winnerPoolAmount: akSettlement?.winnerPoolAmount || 0,
                     totalPaidOut: akSettlement?.totalPaidOut || 0,
                     unclaimedRetained: akSettlement?.unclaimedRetained || 0,
                     winnersCount: akSettlement?.winnersCount || 0,
+                    secondWalletBalance: akBudget.secondWalletBalance,
+                    availablePayoutPool: akBudget.availablePayoutPool,
+                    solventCandidatesCount: akSolvency.solventCandidatesCount,
+                    maxEligibleClients: payoutInfo.eligibleClientsCount,
+                    eligibleCandidatesCount: akSolvency.eligibleCandidatesCount,
+                    totalCandidatesCount: akSolvency.totalCandidatesCount,
+                    candidateDigest: akSolvency.candidateDigest,
+                    selectedRequiredPayout: payoutInfo.totalRequiredPayout,
+                    policyOutcome: 'SETTLED',
                     settlementId: akSettlement?.id || null
                 });
+                return { akSettlement, akAudit };
             }
-        } else {
-            db.prepare('UPDATE games SET winningNumber = ?, isManuallyClosed = 1 WHERE id = ?').run(generatedNumber, gameId);
+
+            // Combined number exceeds AK's available 90% / Second Wallet pool -> Refund AK under No-Result policy
+            const akRefund = refundGameNoResultInternal({
+                game: akGameRow,
+                gameBets: akBudget.gameBets,
+                allUsers,
+                adminRow: akBudget.adminRow,
+                triggeredBy,
+                totalCollection: akBudget.totalCollection
+            });
+            const akAudit = recordDrawAudit({
+                game: akGameRow,
+                cycleKey: akCycleKey,
+                drawStage: 'NO_RESULT_REFUND',
+                winningNumber: 'REFUNDED',
+                generationMode: 'SOLVENCY_NO_RESULT_REFUND',
+                drawSeed: seedContext,
+                betsDigest: akBetsDigest,
+                participatingBetsCount: akBudget.gameBets.length,
+                totalCollection: akBudget.totalCollection,
+                commissionAmount: 0,
+                winnerPoolAmount: 0,
+                totalPaidOut: 0,
+                unclaimedRetained: 0,
+                winnersCount: 0,
+                secondWalletBalance: akBudget.secondWalletBalance,
+                availablePayoutPool: akBudget.availablePayoutPool,
+                solventCandidatesCount: akSolvency.solventCandidatesCount,
+                maxEligibleClients: 0,
+                eligibleCandidatesCount: 0,
+                totalCandidatesCount: akSolvency.totalCandidatesCount,
+                candidateDigest: akSolvency.candidateDigest,
+                selectedRequiredPayout: payoutInfo.totalRequiredPayout,
+                policyOutcome: 'NO_RESULT_REFUNDED',
+                settlementId: akRefund?.id || null
+            });
+            return { akSettlement: akRefund, akAudit };
+        };
+
+        if (isPartialAK) {
+            const akcGame = db.prepare("SELECT * FROM games WHERE name = 'AKC'").get();
+            if (!akcGame || !akcGame.winningNumber || !/^\d$/.test(akcGame.winningNumber)) {
+                if (akcGame && akcGame.drawStatus === 'NO_RESULT_REFUNDED') {
+                    // AKC ended in NO_RESULT_REFUNDED; complete AK independently across solvent close digits maximizing eligible winners
+                    const openDigit = game.winningNumber.slice(0, 1);
+                    const akCloseAll = ALL_SINGLE_DIGITS.map(c => {
+                        const evalResult = computeCandidatePayoutForGame(game.name, `${openDigit}${c}`, budget.gameBets, allUsers);
+                        return {
+                            c,
+                            payout: evalResult.totalRequiredPayout,
+                            eligibleClientsCount: evalResult.eligibleClientsCount
+                        };
+                    });
+                    const akCloseSolvent = akCloseAll.filter(x => x.payout <= budget.availablePayoutPool);
+                    const maxCloseClients = akCloseSolvent.length > 0 ? Math.max(...akCloseSolvent.map(x => x.eligibleClientsCount)) : 0;
+                    const akClosePool = akCloseSolvent.filter(x => x.eligibleClientsCount === maxCloseClients);
+                    const akCandidateDigest = crypto.createHash('sha256').update(JSON.stringify(akCloseAll)).digest('hex');
+                    if (akClosePool.length === 0) {
+                        settlement = refundGameNoResultInternal({
+                            game,
+                            gameBets: budget.gameBets,
+                            allUsers,
+                            adminRow: budget.adminRow,
+                            triggeredBy,
+                            totalCollection: budget.totalCollection
+                        });
+                        audit = recordDrawAudit({
+                            game,
+                            cycleKey,
+                            drawStage: 'NO_RESULT_REFUND',
+                            winningNumber: 'REFUNDED',
+                            generationMode: 'SOLVENCY_NO_RESULT_REFUND',
+                            drawSeed,
+                            betsDigest,
+                            participatingBetsCount: budget.gameBets.length,
+                            totalCollection: budget.totalCollection,
+                            commissionAmount: 0,
+                            winnerPoolAmount: 0,
+                            totalPaidOut: 0,
+                            unclaimedRetained: 0,
+                            winnersCount: 0,
+                            secondWalletBalance: budget.secondWalletBalance,
+                            availablePayoutPool: budget.availablePayoutPool,
+                            solventCandidatesCount: 0,
+                            maxEligibleClients: 0,
+                            eligibleCandidatesCount: 0,
+                            totalCandidatesCount: 10,
+                            candidateDigest: akCandidateDigest,
+                            selectedRequiredPayout: 0,
+                            policyOutcome: 'NO_RESULT_REFUNDED',
+                            settlementId: settlement?.id || null
+                        });
+                    } else {
+                        const chosen = akClosePool[crypto.randomInt(0, akClosePool.length)].c;
+                        const resolved = resolveCombinedAK(game, openDigit, chosen, `AK_OPEN(${openDigit})+SOLVENT_CLOSE(${drawSeed})`);
+                        settlement = resolved.akSettlement;
+                        audit = resolved.akAudit;
+                    }
+                    finalGame = findAccountById(gameId, 'games');
+                    return;
+                }
+                throw { status: 400, message: `AK open digit (${game.winningNumber.slice(0, 1)}) is locked. Waiting for AKC close digit.` };
+            }
+            const resolved = resolveCombinedAK(game, game.winningNumber.slice(0, 1), akcGame.winningNumber, `AK_OPEN(${game.winningNumber.slice(0, 1)})+AKC(${akcGame.winningNumber})`);
+            settlement = resolved.akSettlement;
+            audit = resolved.akAudit;
+            finalGame = findAccountById(gameId, 'games');
+            return;
+        }
+
+        if (game.name === 'AK') {
+            const akcGame = db.prepare("SELECT * FROM games WHERE name = 'AKC'").get();
+            const hasFixedAKC = akcGame && akcGame.winningNumber && /^\d$/.test(akcGame.winningNumber);
+
+            const openBaseEvaluations = ALL_SINGLE_DIGITS.map(openDigit => {
+                const candidatePairs = hasFixedAKC
+                    ? [`${openDigit}${akcGame.winningNumber}`]
+                    : ALL_SINGLE_DIGITS.map(c => `${openDigit}${c}`);
+                const pairStats = candidatePairs.map(pair => {
+                    const res = computeCandidatePayoutForGame(game.name, pair, budget.gameBets, allUsers);
+                    return {
+                        pair,
+                        payout: res.totalRequiredPayout,
+                        clients: res.eligibleClientsCount,
+                        solvent: res.totalRequiredPayout <= budget.availablePayoutPool
+                    };
+                });
+                const solventPairs = pairStats.filter(p => p.solvent);
+                const maxClientsForDigit = solventPairs.length > 0 ? Math.max(...solventPairs.map(p => p.clients)) : 0;
+                const bestPairPayout = solventPairs.length > 0
+                    ? Math.min(...solventPairs.filter(p => p.clients === maxClientsForDigit).map(p => p.payout))
+                    : Math.min(...pairStats.map(p => p.payout));
+                return {
+                    number: openDigit,
+                    requiredPayout: bestPairPayout,
+                    maxClients: maxClientsForDigit,
+                    solventPairCount: solventPairs.length,
+                    solvent: solventPairs.length > 0
+                };
+            });
+            const solventOpenDigits = openBaseEvaluations.filter(e => e.solvent);
+            const globalMaxOpenClients = solventOpenDigits.length > 0
+                ? Math.max(...solventOpenDigits.map(e => e.maxClients))
+                : 0;
+            const openEvaluations = openBaseEvaluations.map(e => ({
+                ...e,
+                eligible: e.solvent && e.maxClients === globalMaxOpenClients
+            }));
+            const eligibleOpenDigits = openEvaluations.filter(e => e.eligible);
+            const candidateDigest = crypto
+                .createHash('sha256')
+                .update(JSON.stringify(openEvaluations))
+                .digest('hex');
+
+            if (eligibleOpenDigits.length === 0) {
+                settlement = refundGameNoResultInternal({
+                    game,
+                    gameBets: budget.gameBets,
+                    allUsers,
+                    adminRow: budget.adminRow,
+                    triggeredBy,
+                    totalCollection: budget.totalCollection
+                });
+                audit = recordDrawAudit({
+                    game,
+                    cycleKey,
+                    drawStage: 'NO_RESULT_REFUND',
+                    winningNumber: 'REFUNDED',
+                    generationMode: 'SOLVENCY_NO_RESULT_REFUND',
+                    drawSeed,
+                    betsDigest,
+                    participatingBetsCount: budget.gameBets.length,
+                    totalCollection: budget.totalCollection,
+                    commissionAmount: 0,
+                    winnerPoolAmount: 0,
+                    totalPaidOut: 0,
+                    unclaimedRetained: 0,
+                    winnersCount: 0,
+                    secondWalletBalance: budget.secondWalletBalance,
+                    availablePayoutPool: budget.availablePayoutPool,
+                    solventCandidatesCount: 0,
+                    maxEligibleClients: 0,
+                    eligibleCandidatesCount: 0,
+                    totalCandidatesCount: 10,
+                    candidateDigest,
+                    selectedRequiredPayout: 0,
+                    policyOutcome: 'NO_RESULT_REFUNDED',
+                    settlementId: settlement?.id || null
+                });
+                finalGame = findAccountById(gameId, 'games');
+                return;
+            }
+
+            const chosenOpen = eligibleOpenDigits[crypto.randomInt(0, eligibleOpenDigits.length)];
+            audit = recordDrawAudit({
+                game,
+                cycleKey,
+                drawStage: 'OPEN_DIGIT',
+                winningNumber: chosenOpen.number,
+                generationMode: 'AUTO_CSPRNG_SOLVENCY',
+                drawSeed,
+                betsDigest,
+                participatingBetsCount: budget.gameBets.length,
+                totalCollection: budget.totalCollection,
+                commissionAmount: budget.commissionAmount,
+                winnerPoolAmount: budget.winnerPoolAmount,
+                totalPaidOut: 0,
+                unclaimedRetained: 0,
+                winnersCount: 0,
+                secondWalletBalance: budget.secondWalletBalance,
+                availablePayoutPool: budget.availablePayoutPool,
+                solventCandidatesCount: solventOpenDigits.length,
+                maxEligibleClients: globalMaxOpenClients,
+                eligibleCandidatesCount: eligibleOpenDigits.length,
+                totalCandidatesCount: 10,
+                candidateDigest,
+                selectedRequiredPayout: chosenOpen.requiredPayout,
+                policyOutcome: 'OPEN_DIGIT_DRAWN',
+                settlementId: null
+            });
+
+            if (hasFixedAKC) {
+                const resolved = resolveCombinedAK(game, chosenOpen.number, akcGame.winningNumber, `AK_OPEN(${drawSeed})+AKC(${akcGame.winningNumber})`);
+                settlement = resolved.akSettlement;
+                audit = resolved.akAudit;
+            } else {
+                db.prepare("UPDATE games SET winningNumber = ?, isManuallyClosed = 1, drawStatus = 'OPEN_DIGIT_DRAWN' WHERE id = ?").run(`${chosenOpen.number}_`, gameId);
+            }
+        } else if (game.name === 'AKC') {
+            const solvency = evaluateCandidatesSolvency(game.name, budget.gameBets, allUsers, budget.availablePayoutPool, ALL_SINGLE_DIGITS);
+            const akGame = db.prepare("SELECT * FROM games WHERE name = 'AK'").get();
+            const isAKWaiting = !!(akGame && akGame.winningNumber && akGame.winningNumber.endsWith('_') && !akGame.payoutsApproved);
+
+            if (solvency.solventCandidatesCount === 0) {
+                settlement = refundGameNoResultInternal({
+                    game,
+                    gameBets: budget.gameBets,
+                    allUsers,
+                    adminRow: budget.adminRow,
+                    triggeredBy,
+                    totalCollection: budget.totalCollection
+                });
+                audit = recordDrawAudit({
+                    game,
+                    cycleKey,
+                    drawStage: 'NO_RESULT_REFUND',
+                    winningNumber: 'REFUNDED',
+                    generationMode: 'SOLVENCY_NO_RESULT_REFUND',
+                    drawSeed,
+                    betsDigest,
+                    participatingBetsCount: budget.gameBets.length,
+                    totalCollection: budget.totalCollection,
+                    commissionAmount: 0,
+                    winnerPoolAmount: 0,
+                    totalPaidOut: 0,
+                    unclaimedRetained: 0,
+                    winnersCount: 0,
+                    secondWalletBalance: budget.secondWalletBalance,
+                    availablePayoutPool: budget.availablePayoutPool,
+                    solventCandidatesCount: 0,
+                    maxEligibleClients: 0,
+                    eligibleCandidatesCount: 0,
+                    totalCandidatesCount: solvency.totalCandidatesCount,
+                    candidateDigest: solvency.candidateDigest,
+                    selectedRequiredPayout: 0,
+                    policyOutcome: 'NO_RESULT_REFUNDED',
+                    settlementId: settlement?.id || null
+                });
+                finalGame = findAccountById(gameId, 'games');
+                return;
+            }
+
+            let candidatePool = solvency.eligibleCandidates;
+            let poolMaxClients = solvency.maxEligibleClients;
+            let solventPoolSize = solvency.solventCandidatesCount;
+            if (isAKWaiting) {
+                const akBudget = getGamePayoutBudget(akGame);
+                const akOpenDigit = akGame.winningNumber.slice(0, 1);
+                const jointSolvent = solvency.solventCandidates
+                    .map(cand => {
+                        const akEval = computeCandidatePayoutForGame(akGame.name, `${akOpenDigit}${cand.number}`, akBudget.gameBets, allUsers);
+                        const combinedNeed = cand.requiredPayout + akEval.totalRequiredPayout;
+                        const sharedHeadroom = Math.max(0, Math.round((budget.secondWalletBalance - getReservedUnsettledPool(null) + budget.totalCollection + akBudget.totalCollection - budget.commissionAmount - akBudget.commissionAmount) * 100) / 100);
+                        return {
+                            cand,
+                            akSolvent: akEval.totalRequiredPayout <= akBudget.availablePayoutPool && combinedNeed <= sharedHeadroom,
+                            combinedClients: cand.eligibleClientsCount + akEval.eligibleClientsCount
+                        };
+                    })
+                    .filter(x => x.akSolvent);
+                if (jointSolvent.length > 0) {
+                    const maxJointClients = Math.max(...jointSolvent.map(x => x.combinedClients));
+                    candidatePool = jointSolvent.filter(x => x.combinedClients === maxJointClients).map(x => x.cand);
+                    poolMaxClients = candidatePool[0].eligibleClientsCount;
+                    solventPoolSize = jointSolvent.length;
+                }
+            }
+
+            const chosen = candidatePool[crypto.randomInt(0, candidatePool.length)];
+            db.prepare("UPDATE games SET winningNumber = ?, isManuallyClosed = 1, drawStatus = 'SETTLED' WHERE id = ?").run(chosen.number, gameId);
             settlement = settleGamePayoutsInternal(gameId, triggeredBy);
             audit = recordDrawAudit({
                 game,
                 cycleKey,
                 drawStage: 'FINAL',
-                winningNumber: generatedNumber,
-                generationMode: 'AUTO_CSPRNG',
+                winningNumber: chosen.number,
+                generationMode: 'AUTO_CSPRNG_SOLVENCY',
                 drawSeed,
                 betsDigest,
-                participatingBetsCount: gameBets.length,
+                participatingBetsCount: budget.gameBets.length,
                 totalCollection: settlement?.totalCollection || 0,
                 commissionAmount: settlement?.commissionAmount || 0,
                 winnerPoolAmount: settlement?.winnerPoolAmount || 0,
                 totalPaidOut: settlement?.totalPaidOut || 0,
                 unclaimedRetained: settlement?.unclaimedRetained || 0,
                 winnersCount: settlement?.winnersCount || 0,
+                secondWalletBalance: budget.secondWalletBalance,
+                availablePayoutPool: budget.availablePayoutPool,
+                solventCandidatesCount: solventPoolSize,
+                maxEligibleClients: poolMaxClients,
+                eligibleCandidatesCount: candidatePool.length,
+                totalCandidatesCount: solvency.totalCandidatesCount,
+                candidateDigest: solvency.candidateDigest,
+                selectedRequiredPayout: chosen.requiredPayout,
+                policyOutcome: 'SETTLED',
+                settlementId: settlement?.id || null
+            });
+
+            if (isAKWaiting) {
+                const freshAkGame = db.prepare("SELECT * FROM games WHERE id = ?").get(akGame.id);
+                resolveCombinedAK(freshAkGame, freshAkGame.winningNumber.slice(0, 1), chosen.number, `AK_OPEN(${freshAkGame.winningNumber.slice(0, 1)})+AKC(${drawSeed})`);
+            }
+        } else {
+            const solvency = evaluateCandidatesSolvency(game.name, budget.gameBets, allUsers, budget.availablePayoutPool, ALL_TWO_DIGIT_NUMBERS);
+
+            if (solvency.eligibleCandidatesCount === 0) {
+                settlement = refundGameNoResultInternal({
+                    game,
+                    gameBets: budget.gameBets,
+                    allUsers,
+                    adminRow: budget.adminRow,
+                    triggeredBy,
+                    totalCollection: budget.totalCollection
+                });
+                audit = recordDrawAudit({
+                    game,
+                    cycleKey,
+                    drawStage: 'NO_RESULT_REFUND',
+                    winningNumber: 'REFUNDED',
+                    generationMode: 'SOLVENCY_NO_RESULT_REFUND',
+                    drawSeed,
+                    betsDigest,
+                    participatingBetsCount: budget.gameBets.length,
+                    totalCollection: budget.totalCollection,
+                    commissionAmount: 0,
+                    winnerPoolAmount: 0,
+                    totalPaidOut: 0,
+                    unclaimedRetained: 0,
+                    winnersCount: 0,
+                    secondWalletBalance: budget.secondWalletBalance,
+                    availablePayoutPool: budget.availablePayoutPool,
+                    solventCandidatesCount: 0,
+                    maxEligibleClients: 0,
+                    eligibleCandidatesCount: 0,
+                    totalCandidatesCount: solvency.totalCandidatesCount,
+                    candidateDigest: solvency.candidateDigest,
+                    selectedRequiredPayout: 0,
+                    policyOutcome: 'NO_RESULT_REFUNDED',
+                    settlementId: settlement?.id || null
+                });
+                finalGame = findAccountById(gameId, 'games');
+                return;
+            }
+
+            const chosen = solvency.eligibleCandidates[crypto.randomInt(0, solvency.eligibleCandidates.length)];
+            db.prepare("UPDATE games SET winningNumber = ?, isManuallyClosed = 1, drawStatus = 'SETTLED' WHERE id = ?").run(chosen.number, gameId);
+            settlement = settleGamePayoutsInternal(gameId, triggeredBy);
+            audit = recordDrawAudit({
+                game,
+                cycleKey,
+                drawStage: 'FINAL',
+                winningNumber: chosen.number,
+                generationMode: 'AUTO_CSPRNG_SOLVENCY',
+                drawSeed,
+                betsDigest,
+                participatingBetsCount: budget.gameBets.length,
+                totalCollection: settlement?.totalCollection || 0,
+                commissionAmount: settlement?.commissionAmount || 0,
+                winnerPoolAmount: settlement?.winnerPoolAmount || 0,
+                totalPaidOut: settlement?.totalPaidOut || 0,
+                unclaimedRetained: settlement?.unclaimedRetained || 0,
+                winnersCount: settlement?.winnersCount || 0,
+                secondWalletBalance: budget.secondWalletBalance,
+                availablePayoutPool: budget.availablePayoutPool,
+                solventCandidatesCount: solvency.solventCandidatesCount,
+                maxEligibleClients: solvency.maxEligibleClients,
+                eligibleCandidatesCount: solvency.eligibleCandidatesCount,
+                totalCandidatesCount: solvency.totalCandidatesCount,
+                candidateDigest: solvency.candidateDigest,
+                selectedRequiredPayout: chosen.requiredPayout,
+                policyOutcome: 'SETTLED',
                 settlementId: settlement?.id || null
             });
         }
@@ -951,11 +1454,12 @@ const processAutomatedDraws = () => {
     const akcGame = games.find(g => g.name === 'AKC');
 
     for (const game of games) {
-        if (game.payoutsApproved) continue;
+        if (game.payoutsApproved || game.drawStatus === 'NO_RESULT_REFUNDED') continue;
         if (isGameEffectiveOpen(game)) continue;
         if (game.winningNumber && !game.winningNumber.endsWith('_')) continue;
         if (game.winningNumber && game.winningNumber.endsWith('_')) {
-            if (!akcGame || !akcGame.winningNumber || !/^\d$/.test(akcGame.winningNumber)) {
+            const akcReady = akcGame && ((akcGame.winningNumber && /^\d$/.test(akcGame.winningNumber)) || akcGame.drawStatus === 'NO_RESULT_REFUNDED');
+            if (!akcReady) {
                 continue;
             }
         }
@@ -963,7 +1467,7 @@ const processAutomatedDraws = () => {
             const res = executeAutomatedDrawForGame(game.id, 'AUTO_SCHEDULER');
             if (res) {
                 results.push(res);
-                console.log(`[AUTO-DRAW] ${game.name} drawn #${res.game?.winningNumber} | Proof: ${res.audit?.proofHash?.slice(0, 12)}...`);
+                console.log(`[AUTO-DRAW] ${game.name} outcome=${res.audit?.policyOutcome || 'SETTLED'} #${res.game?.winningNumber || 'REFUNDED'} | Proof: ${res.audit?.proofHash?.slice(0, 12)}...`);
             }
         } catch (err) {
             if (err && err.status !== 409 && err.status !== 400) {
@@ -980,7 +1484,8 @@ const getPublicDrawAudits = (limit = 50) => {
     return db.prepare(`
         SELECT id, gameId, gameName, cycleKey, drawStage, winningNumber, generationMode, drawSeed, betsDigest, proofHash,
                participatingBetsCount, totalCollection, commissionAmount, winnerPoolAmount, totalPaidOut, unclaimedRetained,
-               winnersCount, settlementId, generatedAt
+               winnersCount, secondWalletBalance, availablePayoutPool, eligibleCandidatesCount, totalCandidatesCount,
+               candidateDigest, selectedRequiredPayout, policyOutcome, settlementId, generatedAt
         FROM draw_audits
         ORDER BY generatedAt DESC
         LIMIT ?
@@ -998,6 +1503,8 @@ const verifyDrawAudit = (auditId) => {
         drawSeed: audit.drawSeed,
         winningNumber: audit.winningNumber,
         betsDigest: audit.betsDigest,
+        candidateDigest: audit.candidateDigest || null,
+        availablePayoutPool: audit.availablePayoutPool || 0,
         generatedAt: audit.generatedAt
     });
     return {
@@ -1019,7 +1526,7 @@ const approvePayoutsForGame = (gameId, verifiedBy = 'Guru') => {
     let updatedGame;
     runInTransaction(() => {
         const game = db.prepare('SELECT * FROM games WHERE id = ?').get(gameId);
-        if (!game || !game.winningNumber || (game.name === 'AK' && game.winningNumber.endsWith('_'))) {
+        if (!game || game.drawStatus === 'NO_RESULT_REFUNDED' || !game.winningNumber || (game.name === 'AK' && game.winningNumber.endsWith('_'))) {
             throw { status: 400, message: "Payout conditions not met: Complete winning number required." };
         }
         if (game.payoutsApproved) {
@@ -1033,37 +1540,48 @@ const approvePayoutsForGame = (gameId, verifiedBy = 'Guru') => {
 
 const getFinancialSummary = () => {
     if (!db) return null;
-    const games = db.prepare('SELECT * FROM games WHERE winningNumber IS NOT NULL').all();
+    const games = db.prepare("SELECT * FROM games WHERE winningNumber IS NOT NULL OR drawStatus = 'NO_RESULT_REFUNDED'").all();
     const allBets = db.prepare('SELECT * FROM bets').all().map(b => ({ ...b, numbers: JSON.parse(b.numbers) }));
+    const allUsers = buildUsersLookup();
     const adminRow = db.prepare("SELECT secondWallet, secretWallet, wallet FROM admins WHERE LOWER(id) = 'guru'").get();
     const secondWallet = Number(adminRow?.secondWallet ?? adminRow?.secretWallet) || 0;
     const reserved = getReservedUnsettledPool();
     const transferableBalance = Math.max(0, Math.round((secondWallet - reserved) * 100) / 100);
 
     const summary = games.map(game => {
+        const cycleKey = getCycleKey(game.drawTime);
+        const settlement = db.prepare('SELECT * FROM game_settlements WHERE gameId = ? AND cycleKey = ?').get(game.id, cycleKey);
+        if (settlement) {
+            return {
+                gameName: game.name,
+                winningNumber: settlement.status === 'NO_RESULT_REFUNDED' ? 'REFUNDED' : settlement.winningNumber,
+                totalStake: Number(settlement.totalCollection) || 0,
+                totalPayouts: Number(settlement.totalPaidOut) || 0,
+                savedToSecret: Number(settlement.unclaimedRetained) || 0,
+                refundedAmount: Number(settlement.refundedAmount) || 0,
+                totalDealerProfit: 0,
+                totalCommissions: Number(settlement.commissionAmount) || 0,
+                netProfit: Math.round(((Number(settlement.commissionAmount) || 0) + (Number(settlement.unclaimedRetained) || 0)) * 100) / 100
+            };
+        }
+
         const gameBets = allBets.filter(b => b.gameId === game.id);
         const totalStake = Math.round(gameBets.reduce((s, b) => s + b.totalAmount, 0) * 100) / 100;
         const houseCommission = Math.round(totalStake * 0.10 * 100) / 100;
         const winnerPool = Math.round((totalStake - houseCommission) * 100) / 100;
         let payouts = 0;
         let savedToSecret = 0;
-        if (!game.winningNumber.endsWith('_')) {
-            let totalWinningStake = 0;
-            gameBets.forEach(bet => {
-                totalWinningStake += getMatchingStakeForBet(bet, game);
-            });
-            if (totalWinningStake > 0) {
-                payouts = winnerPool;
-            } else if (winnerPool > 0) {
-                savedToSecret = winnerPool;
-            }
+        if (game.winningNumber && !game.winningNumber.endsWith('_')) {
+            payouts = computeCandidatePayoutForGame(game.name, game.winningNumber, gameBets, allUsers).totalRequiredPayout;
+            savedToSecret = Math.max(0, Math.round((winnerPool - payouts) * 100) / 100);
         }
         return {
             gameName: game.name,
-            winningNumber: game.winningNumber,
+            winningNumber: game.winningNumber || 'PENDING',
             totalStake,
             totalPayouts: payouts,
             savedToSecret,
+            refundedAmount: 0,
             totalDealerProfit: 0,
             totalCommissions: houseCommission,
             netProfit: Math.round((houseCommission + savedToSecret) * 100) / 100
@@ -1123,6 +1641,7 @@ const getSecondWalletReport = () => {
             isManuallyClosed: !!g.isManuallyClosed,
             winningNumber: g.winningNumber,
             payoutsApproved: !!g.payoutsApproved,
+            drawStatus: g.drawStatus || (g.payoutsApproved ? 'SETTLED' : 'PENDING'),
             betsCount: Number(stats.betsCount) || 0,
             totalCollection,
             projectedCommission,
@@ -1144,12 +1663,14 @@ const getSecondWalletReport = () => {
         acc.totalCommission = Math.round((acc.totalCommission + (Number(s.commissionAmount) || 0)) * 100) / 100;
         acc.totalPaidOut = Math.round((acc.totalPaidOut + (Number(s.totalPaidOut) || 0)) * 100) / 100;
         acc.totalUnclaimedRetained = Math.round((acc.totalUnclaimedRetained + (Number(s.unclaimedRetained) || 0)) * 100) / 100;
+        acc.totalRefunded = Math.round((acc.totalRefunded + (Number(s.refundedAmount) || 0)) * 100) / 100;
         return acc;
     }, {
         totalCollected: 0,
         totalCommission: 0,
         totalPaidOut: 0,
         totalUnclaimedRetained: 0,
+        totalRefunded: 0,
         settledGamesCount: settlements.length,
         payoutRecordsCount: payoutRecords.length
     });
@@ -1168,23 +1689,87 @@ const getSecondWalletReport = () => {
     };
 };
 
+const sanitizeNumber = (val, fallback = 0) => {
+    const num = Number(val);
+    return Number.isFinite(num) ? num : fallback;
+};
+
 const createDealer = (d) => {
-    const existing = findAccountForLogin(d.id);
-    if (existing.account) throw { status: 400, message: `Login ID "${d.id}" is already active.` };
-    db.prepare('INSERT INTO dealers (id, name, password, area, contact, wallet, commissionRate, isRestricted, prizeRates, avatarUrl) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?)').run(d.id, d.name, d.password, d.area, d.contact, d.wallet || 0, d.commissionRate, 0, JSON.stringify(d.prizeRates), d.avatarUrl);
-    if (d.wallet > 0) addLedgerEntry(d.id, 'DEALER', 'Initialization Liquidity', 0, d.wallet);
-    return findAccountById(d.id, 'dealers');
+    if (!d || typeof d.id !== 'string' || !d.id.trim()) throw { status: 400, message: 'Dealer Login ID is required.' };
+    if (typeof d.name !== 'string' || !d.name.trim()) throw { status: 400, message: 'Dealer display name is required.' };
+    if (typeof d.password !== 'string' || !d.password.trim()) throw { status: 400, message: 'Dealer password is required.' };
+    const cleanId = d.id.trim();
+    const initialWallet = Math.round(sanitizeNumber(d.wallet, 0) * 100) / 100;
+    const commRate = sanitizeNumber(d.commissionRate, 10);
+    if (initialWallet < 0) throw { status: 400, message: 'Initial wallet balance cannot be negative.' };
+    if (commRate < 0) throw { status: 400, message: 'Commission rate cannot be negative.' };
+
+    const existing = findAccountForLogin(cleanId);
+    if (existing.account) throw { status: 400, message: `Login ID "${cleanId}" is already active.` };
+
+    const prizeRates = {
+        oneDigitOpen: sanitizeNumber(d.prizeRates?.oneDigitOpen, 90),
+        oneDigitClose: sanitizeNumber(d.prizeRates?.oneDigitClose, 90),
+        twoDigit: sanitizeNumber(d.prizeRates?.twoDigit, 900)
+    };
+
+    runInTransaction(() => {
+        db.prepare('INSERT INTO dealers (id, name, password, area, contact, wallet, commissionRate, isRestricted, prizeRates, avatarUrl) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?)').run(
+            cleanId,
+            d.name.trim(),
+            d.password,
+            d.area || '',
+            d.contact || '',
+            0,
+            commRate,
+            0,
+            JSON.stringify(prizeRates),
+            d.avatarUrl || ''
+        );
+        if (initialWallet > 0) {
+            addLedgerEntry(cleanId, 'DEALER', 'Initialization Liquidity', 0, initialWallet);
+        }
+    });
+    return findAccountById(cleanId, 'dealers');
 };
 
 const updateDealer = (d, originalId) => {
-    if (d.id.toLowerCase() !== originalId.toLowerCase() && findAccountForLogin(d.id).account) throw { status: 400, message: `New ID "${d.id}" already in use.` };
-    db.prepare('UPDATE dealers SET id = ?, name = ?, password = ?, area = ?, contact = ?, commissionRate = ?, prizeRates = ?, avatarUrl = ? WHERE LOWER(id) = LOWER(?)').run(d.id, d.name, d.password, d.area, d.contact, d.commissionRate, JSON.stringify(d.prizeRates), d.avatarUrl, originalId);
-    if (d.id !== originalId) {
-        db.prepare('UPDATE users SET dealerId = ? WHERE LOWER(dealerId) = LOWER(?)').run(d.id, originalId);
-        db.prepare('UPDATE bets SET dealerId = ? WHERE LOWER(dealerId) = LOWER(?)').run(d.id, originalId);
-        db.prepare('UPDATE ledgers SET accountId = ? WHERE LOWER(accountId) = LOWER(?) AND accountType = ?').run(d.id, originalId, 'DEALER');
+    const existing = db.prepare('SELECT * FROM dealers WHERE LOWER(id) = LOWER(?)').get(originalId);
+    if (!existing) throw { status: 404, message: 'Dealer node not found.' };
+    const nextId = typeof d?.id === 'string' && d.id.trim() ? d.id.trim() : existing.id;
+    if (nextId.toLowerCase() !== existing.id.toLowerCase()) {
+        if (findAccountForLogin(nextId).account) throw { status: 400, message: `New ID "${nextId}" already in use.` };
+        const hasRefs = db.prepare('SELECT 1 FROM users WHERE LOWER(dealerId) = LOWER(?) LIMIT 1').get(existing.id)
+            || db.prepare('SELECT 1 FROM bets WHERE LOWER(dealerId) = LOWER(?) LIMIT 1').get(existing.id);
+        if (hasRefs) throw { status: 400, message: 'Cannot change Dealer ID while users or bets are linked to it.' };
     }
-    return findAccountById(d.id, 'dealers');
+    const existingRates = typeof existing.prizeRates === 'string' ? JSON.parse(existing.prizeRates) : (existing.prizeRates || {});
+    const prizeRates = {
+        oneDigitOpen: sanitizeNumber(d?.prizeRates?.oneDigitOpen, existingRates.oneDigitOpen ?? 90),
+        oneDigitClose: sanitizeNumber(d?.prizeRates?.oneDigitClose, existingRates.oneDigitClose ?? 90),
+        twoDigit: sanitizeNumber(d?.prizeRates?.twoDigit, existingRates.twoDigit ?? 900)
+    };
+    const commRate = sanitizeNumber(d?.commissionRate, existing.commissionRate);
+    if (commRate < 0) throw { status: 400, message: 'Commission rate cannot be negative.' };
+    const nextName = typeof d?.name === 'string' && d.name.trim() ? d.name.trim() : existing.name;
+
+    runInTransaction(() => {
+        db.prepare('UPDATE dealers SET id = ?, name = ?, password = ?, area = ?, contact = ?, commissionRate = ?, prizeRates = ?, avatarUrl = ? WHERE id = ?').run(
+            nextId,
+            nextName,
+            d?.password || existing.password,
+            d?.area ?? existing.area ?? '',
+            d?.contact ?? existing.contact ?? '',
+            commRate,
+            JSON.stringify(prizeRates),
+            d?.avatarUrl ?? existing.avatarUrl ?? '',
+            existing.id
+        );
+        if (nextId !== existing.id) {
+            db.prepare('UPDATE ledgers SET accountId = ? WHERE LOWER(accountId) = LOWER(?) AND accountType = ?').run(nextId, existing.id, 'DEALER');
+        }
+    });
+    return findAccountById(nextId, 'dealers');
 };
 
 const findUsersByDealerId = (id) => db.prepare('SELECT id FROM users WHERE LOWER(dealerId) = LOWER(?)').all(id).map(u => findAccountById(u.id, 'users'));
@@ -1195,29 +1780,24 @@ const findBetsByUserId = (id) => {
     const gamesById = Object.fromEntries(db.prepare('SELECT * FROM games').all().map(g => [g.id, g]));
     const payoutRows = db.prepare('SELECT betId, payoutAmount FROM payout_records WHERE LOWER(userId) = LOWER(?)').all(id);
     const payoutByBetId = new Map(payoutRows.map(r => [r.betId, Number(r.payoutAmount) || 0]));
-    const allBetsByGame = new Map();
-    db.prepare('SELECT * FROM bets').all().forEach(b => {
-        const parsed = { ...b, numbers: JSON.parse(b.numbers) };
-        if (!allBetsByGame.has(b.gameId)) allBetsByGame.set(b.gameId, []);
-        allBetsByGame.get(b.gameId).push(parsed);
-    });
+    const user = findAccountById(id, 'users');
+
     return userBets.map(bet => {
-        if (payoutByBetId.has(bet.id)) {
-            return { ...bet, payout: payoutByBetId.get(bet.id) };
-        }
         const game = gamesById[bet.gameId];
-        if (!game || !game.winningNumber || game.winningNumber.endsWith('_')) {
-            return { ...bet, payout: 0 };
+        if (game && game.drawStatus === 'NO_RESULT_REFUNDED') {
+            return { ...bet, payout: 0, isRefunded: true };
         }
-        const gameBets = allBetsByGame.get(bet.gameId) || [];
-        const totalPool = gameBets.reduce((s, b) => s + b.totalAmount, 0);
-        const winnerPool = Math.round((totalPool - Math.round(totalPool * 0.10 * 100) / 100) * 100) / 100;
-        const totalWinningStake = gameBets.reduce((s, b) => s + getMatchingStakeForBet(b, game), 0);
-        const betWinningStake = getMatchingStakeForBet(bet, game);
-        const payout = (betWinningStake > 0 && totalWinningStake > 0)
-            ? Math.round(((betWinningStake / totalWinningStake) * winnerPool) * 100) / 100
+        if (payoutByBetId.has(bet.id)) {
+            return { ...bet, payout: payoutByBetId.get(bet.id), isRefunded: false };
+        }
+        if (!game || game.payoutsApproved || !game.winningNumber || game.winningNumber.endsWith('_')) {
+            return { ...bet, payout: 0, isRefunded: false };
+        }
+        const { winningStake } = getMatchingNumbersAndStakeForBet(bet, game);
+        const payout = winningStake > 0
+            ? Math.round(winningStake * getEffectiveMultiplier(bet.subGameType, user?.prizeRates) * 100) / 100
             : 0;
-        return { ...bet, payout };
+        return { ...bet, payout, isRefunded: false };
     });
 };
 const findBetsByGameId = (id) => db.prepare('SELECT * FROM bets WHERE gameId = ?').all(id).map(b => ({ ...b, numbers: JSON.parse(b.numbers) }));
@@ -1230,67 +1810,165 @@ const findUserByDealer = (uId, dId) => {
 };
 
 const createUser = (u, dId, dep = 0) => {
-    const existing = findAccountForLogin(u.id);
-    if (existing.account) throw { status: 400, message: `The member ID "${u.id}" is already registered.` };
+    if (!u || typeof u.id !== 'string' || !u.id.trim()) throw { status: 400, message: 'Member Login ID is required.' };
+    if (typeof u.name !== 'string' || !u.name.trim()) throw { status: 400, message: 'Member display name is required.' };
+    if (typeof u.password !== 'string' || !u.password.trim()) throw { status: 400, message: 'Password is required.' };
+
+    const cleanId = u.id.trim();
+    const existing = findAccountForLogin(cleanId);
+    if (existing.account) throw { status: 400, message: `The member ID "${cleanId}" is already registered.` };
 
     const dealer = findAccountById(dId, 'dealers');
-    const depositAmount = Number(dep) || 0;
-    if (isNaN(depositAmount) || depositAmount < 0) throw { status: 400, message: 'Invalid funding value.' };
+    const depositAmount = Math.round(sanitizeNumber(dep, 0) * 100) / 100;
+    if (!Number.isFinite(depositAmount) || depositAmount < 0) throw { status: 400, message: 'Invalid funding value.' };
     if (!dealer || dealer.wallet < depositAmount) throw { status: 400, message: 'Dealer liquidity insufficient for allocation.' };
 
+    const commRate = sanitizeNumber(u.commissionRate, 0);
+    if (commRate < 0) throw { status: 400, message: 'Commission rate cannot be negative.' };
+
+    const prizeRates = {
+        oneDigitOpen: sanitizeNumber(u.prizeRates?.oneDigitOpen, 90),
+        oneDigitClose: sanitizeNumber(u.prizeRates?.oneDigitClose, 90),
+        twoDigit: sanitizeNumber(u.prizeRates?.twoDigit, 900)
+    };
+    const betLimits = {
+        oneDigit: sanitizeNumber(u.betLimits?.oneDigit, 1000),
+        twoDigit: sanitizeNumber(u.betLimits?.twoDigit, 5000),
+        perDraw: sanitizeNumber(u.betLimits?.perDraw, 20000)
+    };
+
     runInTransaction(() => {
-        const betLimits = u.betLimits || { oneDigit: 1000, twoDigit: 5000, perDraw: 20000 };
-        db.prepare('INSERT INTO users (id, name, password, dealerId, area, contact, wallet, commissionRate, isRestricted, prizeRates, betLimits, avatarUrl) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)').run(u.id, u.name, u.password, dId, u.area, u.contact, 0, u.commissionRate, 0, JSON.stringify(u.prizeRates), JSON.stringify(betLimits), u.avatarUrl);
+        db.prepare('INSERT INTO users (id, name, password, dealerId, area, contact, wallet, commissionRate, isRestricted, prizeRates, betLimits, avatarUrl) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)').run(
+            cleanId,
+            u.name.trim(),
+            u.password,
+            dealer.id,
+            u.area || '',
+            u.contact || '',
+            0,
+            commRate,
+            0,
+            JSON.stringify(prizeRates),
+            JSON.stringify(betLimits),
+            u.avatarUrl || ''
+        );
         if (depositAmount > 0) {
-            addLedgerEntry(dId, 'DEALER', `User Allocation: ${u.name}`, depositAmount, 0);
-            addLedgerEntry(u.id, 'USER', `Liquidity From Dealer`, 0, depositAmount);
+            addLedgerEntry(dealer.id, 'DEALER', `User Allocation: ${u.name.trim()}`, depositAmount, 0);
+            addLedgerEntry(cleanId, 'USER', `Liquidity From Dealer`, 0, depositAmount);
         }
     });
-    return findAccountById(u.id, 'users');
+    return findAccountById(cleanId, 'users');
 };
 
 const updateUser = (u, uId, dId) => {
     const existing = findUserByDealer(uId, dId);
     if (!existing) throw { status: 404, message: "Member account not found." };
+    const nextId = typeof u?.id === 'string' && u.id.trim() ? u.id.trim() : existing.id;
+    if (nextId.toLowerCase() !== existing.id.toLowerCase()) {
+        if (findAccountForLogin(nextId).account) throw { status: 400, message: `The member ID "${nextId}" is already registered.` };
+        const hasBets = db.prepare('SELECT 1 FROM bets WHERE LOWER(userId) = LOWER(?) LIMIT 1').get(existing.id);
+        if (hasBets) throw { status: 400, message: 'Cannot change Member ID while bet history exists.' };
+    }
+    const prizeRates = {
+        oneDigitOpen: sanitizeNumber(u?.prizeRates?.oneDigitOpen, existing.prizeRates?.oneDigitOpen ?? 90),
+        oneDigitClose: sanitizeNumber(u?.prizeRates?.oneDigitClose, existing.prizeRates?.oneDigitClose ?? 90),
+        twoDigit: sanitizeNumber(u?.prizeRates?.twoDigit, existing.prizeRates?.twoDigit ?? 900)
+    };
+    const betLimits = {
+        oneDigit: sanitizeNumber(u?.betLimits?.oneDigit, existing.betLimits?.oneDigit ?? 1000),
+        twoDigit: sanitizeNumber(u?.betLimits?.twoDigit, existing.betLimits?.twoDigit ?? 5000),
+        perDraw: sanitizeNumber(u?.betLimits?.perDraw, existing.betLimits?.perDraw ?? 20000)
+    };
+    const commRate = sanitizeNumber(u?.commissionRate, existing.commissionRate);
+    if (commRate < 0) throw { status: 400, message: 'Commission rate cannot be negative.' };
+    const nextName = typeof u?.name === 'string' && u.name.trim() ? u.name.trim() : existing.name;
+
     runInTransaction(() => {
-        db.prepare('UPDATE users SET id = ?, name = ?, password = ?, area = ?, contact = ?, commissionRate = ?, prizeRates = ?, betLimits = ?, avatarUrl = ? WHERE LOWER(id) = LOWER(?)').run(u.id, u.name, u.password || existing.password, u.area, u.contact, u.commissionRate, JSON.stringify(u.prizeRates), JSON.stringify(u.betLimits), u.avatarUrl, uId);
-        if (u.id.toLowerCase() !== uId.toLowerCase()) {
-            db.prepare('UPDATE bets SET userId = ? WHERE LOWER(userId) = LOWER(?)').run(u.id, uId);
-            db.prepare('UPDATE ledgers SET accountId = ? WHERE LOWER(accountId) = LOWER(?) AND accountType = ?').run(u.id, uId, 'USER');
+        db.prepare('UPDATE users SET id = ?, name = ?, password = ?, area = ?, contact = ?, commissionRate = ?, prizeRates = ?, betLimits = ?, avatarUrl = ? WHERE id = ?').run(
+            nextId,
+            nextName,
+            u?.password || existing.password,
+            u?.area ?? existing.area ?? '',
+            u?.contact ?? existing.contact ?? '',
+            commRate,
+            JSON.stringify(prizeRates),
+            JSON.stringify(betLimits),
+            u?.avatarUrl ?? existing.avatarUrl ?? '',
+            existing.id
+        );
+        if (nextId.toLowerCase() !== existing.id.toLowerCase()) {
+            db.prepare('UPDATE ledgers SET accountId = ? WHERE LOWER(accountId) = LOWER(?) AND accountType = ?').run(nextId, existing.id, 'USER');
         }
     });
-    return findAccountById(u.id, 'users');
+    return findAccountById(nextId, 'users');
 };
 
 const updateUserByAdmin = (u, uId) => {
-    const existing = db.prepare('SELECT * FROM users WHERE LOWER(id) = LOWER(?)').get(uId);
+    const existing = findAccountById(uId, 'users');
     if (!existing) throw { status: 404, message: "Member account not found." };
+    const prizeRates = {
+        oneDigitOpen: sanitizeNumber(u?.prizeRates?.oneDigitOpen, existing.prizeRates?.oneDigitOpen ?? 90),
+        oneDigitClose: sanitizeNumber(u?.prizeRates?.oneDigitClose, existing.prizeRates?.oneDigitClose ?? 90),
+        twoDigit: sanitizeNumber(u?.prizeRates?.twoDigit, existing.prizeRates?.twoDigit ?? 900)
+    };
+    const betLimits = {
+        oneDigit: sanitizeNumber(u?.betLimits?.oneDigit, existing.betLimits?.oneDigit ?? 1000),
+        twoDigit: sanitizeNumber(u?.betLimits?.twoDigit, existing.betLimits?.twoDigit ?? 5000),
+        perDraw: sanitizeNumber(u?.betLimits?.perDraw, existing.betLimits?.perDraw ?? 20000)
+    };
+    const commRate = sanitizeNumber(u?.commissionRate, existing.commissionRate);
+    if (commRate < 0) throw { status: 400, message: 'Commission rate cannot be negative.' };
+    const nextName = typeof u?.name === 'string' && u.name.trim() ? u.name.trim() : existing.name;
+
     runInTransaction(() => {
-        db.prepare('UPDATE users SET name = ?, password = ?, area = ?, contact = ?, commissionRate = ?, prizeRates = ?, betLimits = ?, avatarUrl = ? WHERE LOWER(id) = LOWER(?)').run(u.name, u.password || existing.password, u.area, u.contact, u.commissionRate, JSON.stringify(u.prizeRates), JSON.stringify(u.betLimits), u.avatarUrl, uId);
+        db.prepare('UPDATE users SET name = ?, password = ?, area = ?, contact = ?, commissionRate = ?, prizeRates = ?, betLimits = ?, avatarUrl = ? WHERE id = ?').run(
+            nextName,
+            u?.password || existing.password,
+            u?.area ?? existing.area ?? '',
+            u?.contact ?? existing.contact ?? '',
+            commRate,
+            JSON.stringify(prizeRates),
+            JSON.stringify(betLimits),
+            u?.avatarUrl ?? existing.avatarUrl ?? '',
+            existing.id
+        );
     });
-    return findAccountById(uId, 'users');
+    return findAccountById(existing.id, 'users');
 };
 
 const deleteUserByDealer = (uId, dId) => {
     const user = findUserByDealer(uId, dId);
     if (!user) throw { status: 404, message: "Member account not found." };
+    const activeBet = db.prepare(`
+        SELECT b.id FROM bets b
+        JOIN games g ON g.id = b.gameId
+        WHERE LOWER(b.userId) = LOWER(?) AND COALESCE(g.payoutsApproved, 0) = 0
+        LIMIT 1
+    `).get(user.id);
+    if (activeBet) {
+        throw { status: 400, message: 'Cannot delete user while they have active unsettled bets in a pending market.' };
+    }
     runInTransaction(() => {
-        db.prepare('DELETE FROM ledgers WHERE LOWER(accountId) = LOWER(?) AND accountType = ?').run(uId, 'USER');
-        db.prepare('DELETE FROM bets WHERE LOWER(userId) = LOWER(?)').run(uId);
-        db.prepare('DELETE FROM users WHERE LOWER(id) = LOWER(?)').run(uId);
+        db.prepare('DELETE FROM ledgers WHERE LOWER(accountId) = LOWER(?) AND accountType = ?').run(user.id, 'USER');
+        db.prepare('DELETE FROM bets WHERE LOWER(userId) = LOWER(?)').run(user.id);
+        db.prepare('DELETE FROM users WHERE id = ?').run(user.id);
     });
     return true;
 };
 
 const toggleAccountRestrictionByAdmin = (id, type) => {
+    const normalizedType = String(type || '').toLowerCase();
+    if (normalizedType !== 'dealer' && normalizedType !== 'user') {
+        throw { status: 400, message: 'Invalid account type.' };
+    }
     let result;
     runInTransaction(() => {
-        const table = type.toLowerCase() + 's';
+        const table = normalizedType + 's';
         const acc = db.prepare(`SELECT isRestricted FROM ${table} WHERE LOWER(id) = LOWER(?)`).get(id);
         if (!acc) throw { status: 404, message: 'Account node offline.' };
         const status = acc.isRestricted ? 0 : 1;
         db.prepare(`UPDATE ${table} SET isRestricted = ? WHERE LOWER(id) = LOWER(?)`).run(status, id);
-        if (type.toLowerCase() === 'dealer') db.prepare(`UPDATE users SET isRestricted = ? WHERE LOWER(dealerId) = LOWER(?)`).run(status, id);
+        if (normalizedType === 'dealer') db.prepare(`UPDATE users SET isRestricted = ? WHERE LOWER(dealerId) = LOWER(?)`).run(status, id);
         result = findAccountById(id, table);
     });
     return result;
@@ -1467,15 +2145,24 @@ const placeBulkBets = (uId, gId, groups, placedBy = 'USER') => {
 };
 
 const updateGame = (id, data) => {
-    if (!db) throw new Error("DB offline.");
-    const allowed = ['name', 'drawTime'];
+    if (!db) throw { status: 503, message: 'DB offline.' };
+    const existing = db.prepare('SELECT * FROM games WHERE id = ?').get(id);
+    if (!existing) throw { status: 404, message: 'Market not found.' };
     const sets = [];
     const params = [];
-    for (const key of allowed) {
-        if (data[key] !== undefined) {
-            sets.push(`${key} = ?`);
-            params.push(data[key]);
+    if (data?.name !== undefined) {
+        const cleanName = String(data.name).trim();
+        if (!cleanName) throw { status: 400, message: 'Market name cannot be empty.' };
+        sets.push('name = ?');
+        params.push(cleanName);
+    }
+    if (data?.drawTime !== undefined) {
+        const cleanTime = String(data.drawTime).trim();
+        if (!/^([01]\d|2[0-3]):[0-5]\d$/.test(cleanTime)) {
+            throw { status: 400, message: 'Draw time must be in 24-hour HH:MM format.' };
         }
+        sets.push('drawTime = ?');
+        params.push(cleanTime);
     }
     if (sets.length === 0) return findAccountById(id, 'games');
     params.push(id);
@@ -1484,8 +2171,7 @@ const updateGame = (id, data) => {
 };
 
 const updateGameDrawTime = (id, time) => {
-    db.prepare('UPDATE games SET drawTime = ? WHERE id = ?').run(time, id);
-    return findAccountById(id, 'games');
+    return updateGame(id, { drawTime: time });
 };
 
 function getAllNumberLimits() {
@@ -1494,19 +2180,39 @@ function getAllNumberLimits() {
 }
 
 function saveNumberLimit(limit) {
+    const allowedTypes = new Set(['2-digit', '1-open', '1-close']);
+    const gameType = String(limit?.gameType || '').trim();
+    if (!allowedTypes.has(gameType)) {
+        throw { status: 400, message: 'Invalid limit game type. Use 2-digit, 1-open, or 1-close.' };
+    }
+    const numberValue = String(limit?.numberValue ?? '').trim();
+    const isSingle = gameType === '1-open' || gameType === '1-close';
+    if (isSingle ? !/^\d$/.test(numberValue) : !/^\d{2}$/.test(numberValue)) {
+        throw {
+            status: 400,
+            message: isSingle
+                ? 'Target number must be a single digit (0-9).'
+                : 'Target number must be a 2-digit pair (00-99).'
+        };
+    }
+    const limitAmount = Math.round((Number(limit?.limitAmount) || 0) * 100) / 100;
+    if (!Number.isFinite(limitAmount) || limitAmount <= 0) {
+        throw { status: 400, message: 'Max stake limit must be greater than zero.' };
+    }
     const stmt = db.prepare('INSERT OR REPLACE INTO number_limits (gameType, numberValue, limitAmount) VALUES (?, ?, ?)');
-    stmt.run(limit.gameType, limit.numberValue, limit.limitAmount);
-    return db.prepare('SELECT * FROM number_limits WHERE gameType = ? AND numberValue = ?').get(limit.gameType, limit.numberValue);
+    stmt.run(gameType, numberValue, limitAmount);
+    return db.prepare('SELECT * FROM number_limits WHERE gameType = ? AND numberValue = ?').get(gameType, numberValue);
 }
 
 function deleteNumberLimit(id) {
-    db.prepare('DELETE FROM number_limits WHERE id = ?').run(id);
+    const res = db.prepare('DELETE FROM number_limits WHERE id = ?').run(id);
+    if (res.changes === 0) throw { status: 404, message: 'Number limit not found.' };
 }
 
 function resetAllGames() {
     try {
         runInTransaction(() => {
-            db.prepare('UPDATE games SET winningNumber = NULL, payoutsApproved = 0, isManuallyClosed = 0').run();
+            db.prepare("UPDATE games SET winningNumber = NULL, payoutsApproved = 0, isManuallyClosed = 0, drawStatus = 'PENDING'").run();
             db.prepare('DELETE FROM bets').run();
         });
         console.log('[DB] Market reset for new daily window.');
@@ -1523,10 +2229,10 @@ function ensureCurrentMarketCycle() {
     if (!row) {
         // Initialize cycle tracking; if latest audit/settlement belongs to a prior cycle while games still have winningNumber, reset once
         const latestAudit = db.prepare('SELECT cycleKey FROM draw_audits ORDER BY generatedAt DESC LIMIT 1').get();
-        const hasStaleResults = db.prepare('SELECT 1 FROM games WHERE winningNumber IS NOT NULL OR payoutsApproved = 1 LIMIT 1').get();
+        const hasStaleResults = db.prepare("SELECT 1 FROM games WHERE winningNumber IS NOT NULL OR payoutsApproved = 1 OR drawStatus != 'PENDING' LIMIT 1").get();
         runInTransaction(() => {
             if (hasStaleResults && latestAudit && latestAudit.cycleKey !== activeCycleKey) {
-                db.prepare('UPDATE games SET winningNumber = NULL, payoutsApproved = 0, isManuallyClosed = 0').run();
+                db.prepare("UPDATE games SET winningNumber = NULL, payoutsApproved = 0, isManuallyClosed = 0, drawStatus = 'PENDING'").run();
                 db.prepare('DELETE FROM bets').run();
                 console.log(`[DB] Market reset on cycle sync (${latestAudit.cycleKey} -> ${activeCycleKey}).`);
             }
@@ -1537,7 +2243,7 @@ function ensureCurrentMarketCycle() {
 
     if (row.value !== activeCycleKey) {
         runInTransaction(() => {
-            db.prepare('UPDATE games SET winningNumber = NULL, payoutsApproved = 0, isManuallyClosed = 0').run();
+            db.prepare("UPDATE games SET winningNumber = NULL, payoutsApproved = 0, isManuallyClosed = 0, drawStatus = 'PENDING'").run();
             db.prepare('DELETE FROM bets').run();
             db.prepare("INSERT OR REPLACE INTO system_meta (key, value) VALUES ('current_cycle_key', ?)").run(activeCycleKey);
         });

@@ -161,38 +161,25 @@ const AppContent: React.FC = () => {
     }, [role, fetchPrivateData]);
 
     const placeBet = async (d: any) => { 
-        const response = await fetchWithAuth('/api/user/bets', { method: 'POST', body: JSON.stringify(d) }); 
-        if (!response.ok) {
-            const errData = await response.json();
-            throw new Error(errData.message || "Entry rejected.");
-        }
-        fetchPrivateData(); 
+        await fetchWithAuth('/api/user/bets', { method: 'POST', body: JSON.stringify(d) }); 
+        await Promise.all([fetchPublicData(), fetchPrivateData()]);
     };
 
     const placeBetAsDealer = async (d: any) => { 
-        const response = await fetchWithAuth('/api/dealer/bets/bulk', { method: 'POST', body: JSON.stringify(d) }); 
-        if (!response.ok) {
-            const errData = await response.json();
-            throw new Error(errData.message || "Bulk entry rejected.");
-        }
-        fetchPrivateData(); 
+        await fetchWithAuth('/api/dealer/bets/bulk', { method: 'POST', body: JSON.stringify(d) }); 
+        await Promise.all([fetchPublicData(), fetchPrivateData()]);
     };
     
     const onSaveUser = async (u: any, o: any, i: any) => {
         const method = o ? 'PUT' : 'POST';
         const url = o ? `/api/dealer/users/${o}` : '/api/dealer/users';
-        const response = await fetchWithAuth(url, { method, body: JSON.stringify(o ? u : { userData: u, initialDeposit: i }) });
-        if (!response.ok) {
-            const err = await response.json();
-            throw new Error(err.message || 'Operation failed');
-        }
-        fetchPrivateData();
+        await fetchWithAuth(url, { method, body: JSON.stringify(o ? u : { userData: u, initialDeposit: i }) });
+        await fetchPrivateData();
     };
 
     const onDeleteUser = async (uId: string) => {
-        const response = await fetchWithAuth(`/api/dealer/users/${uId}`, { method: 'DELETE' });
-        if (!response.ok) throw new Error("Failed to delete user");
-        fetchPrivateData();
+        await fetchWithAuth(`/api/dealer/users/${uId}`, { method: 'DELETE' });
+        await fetchPrivateData();
     };
 
     if (loading) return (
@@ -229,41 +216,35 @@ const AppContent: React.FC = () => {
                                 dealer={account as Dealer} users={users} 
                                 onSaveUser={onSaveUser} 
                                 onDeleteUser={onDeleteUser}
-                                topUpUserWallet={async (id, amt) => { await fetchWithAuth('/api/dealer/topup/user', { method: 'POST', body: JSON.stringify({ userId: id, amount: amt }) }); fetchPrivateData(); }} 
-                                withdrawFromUserWallet={async (id, amt) => { await fetchWithAuth('/api/dealer/withdraw/user', { method: 'POST', body: JSON.stringify({ userId: id, amount: amt }) }); fetchPrivateData(); }} 
-                                toggleAccountRestriction={async (id) => { await fetchWithAuth(`/api/dealer/users/${id}/toggle-restriction`, { method: 'PUT' }); fetchPrivateData(); }} 
+                                topUpUserWallet={async (id, amt) => { await fetchWithAuth('/api/dealer/topup/user', { method: 'POST', body: JSON.stringify({ userId: id, amount: amt }) }); await fetchPrivateData(); }} 
+                                withdrawFromUserWallet={async (id, amt) => { await fetchWithAuth('/api/dealer/withdraw/user', { method: 'POST', body: JSON.stringify({ userId: id, amount: amt }) }); await fetchPrivateData(); }} 
+                                toggleAccountRestriction={async (id) => { await fetchWithAuth(`/api/dealer/users/${id}/toggle-restriction`, { method: 'PUT' }); await fetchPrivateData(); }} 
                                 bets={bets} games={games} placeBetAsDealer={placeBetAsDealer} isLoaded={hasInitialFetched}
                             />
                         )}
                         {role === Role.Admin && (
                             <AdminPanel 
                                 admin={account as Admin} dealers={dealers} 
-                                onSaveDealer={async (d, o) => { const url = o ? `/api/admin/dealers/${o}` : '/api/admin/dealers'; await fetchWithAuth(url, { method: o ? 'PUT' : 'POST', body: JSON.stringify(d) }); fetchPrivateData(); }} 
-                                users={users} setUsers={setUsers} games={games} bets={bets} 
+                                onSaveDealer={async (d: Dealer, o?: string) => { const url = o ? `/api/admin/dealers/${o}` : '/api/admin/dealers'; await fetchWithAuth(url, { method: o ? 'PUT' : 'POST', body: JSON.stringify(d) }); await fetchPrivateData(); }} 
+                                users={users} games={games} bets={bets} 
                                 runAutoDraw={async (id: string) => {
                                     const res = await fetchWithAuth(`/api/admin/games/${id}/auto-draw`, { method: 'POST' });
                                     const data = await res.json();
-                                    if (!res.ok) throw new Error(data.message || 'Automated draw failed.');
                                     await Promise.all([fetchPublicData(), fetchPrivateData()]);
                                     return data;
                                 }}
                                 closeMarket={async (id: string) => {
-                                    const res = await fetchWithAuth(`/api/admin/games/${id}/close-market`, { method: 'POST' });
-                                    if (!res.ok) { const d = await res.json(); throw new Error(d.message || 'Close failed.'); }
+                                    await fetchWithAuth(`/api/admin/games/${id}/close-market`, { method: 'POST' });
                                     await Promise.all([fetchPublicData(), fetchPrivateData()]);
                                 }}
                                 reopenMarket={async (id: string) => {
-                                    const res = await fetchWithAuth(`/api/admin/games/${id}/reopen-market`, { method: 'POST' });
-                                    if (!res.ok) { const d = await res.json(); throw new Error(d.message || 'Reopen failed.'); }
+                                    await fetchWithAuth(`/api/admin/games/${id}/reopen-market`, { method: 'POST' });
                                     await Promise.all([fetchPublicData(), fetchPrivateData()]);
                                 }}
-                                approvePayouts={async (id) => { await fetchWithAuth(`/api/admin/games/${id}/approve-payouts`, { method: 'POST' }); fetchPublicData(); fetchPrivateData(); }}
-                                toggleGameVisibility={async (id) => { await fetchWithAuth(`/api/admin/games/${id}/toggle-visibility`, { method: 'PUT' }); fetchPublicData(); }}
-                                topUpDealerWallet={async (id, amt) => { await fetchWithAuth('/api/admin/topup/dealer', { method: 'POST', body: JSON.stringify({ dealerId: id, amount: amt }) }); fetchPrivateData(); }}
-                                withdrawFromDealerWallet={async (id, amt) => { await fetchWithAuth('/api/admin/withdraw/dealer', { method: 'POST', body: JSON.stringify({ dealerId: id, amount: amt }) }); fetchPrivateData(); }}
-                                toggleAccountRestriction={async (id, type) => { await fetchWithAuth(`/api/admin/accounts/${type}/${id}/toggle-restriction`, { method: 'PUT' }); fetchPrivateData(); }}
-                                onPlaceAdminBets={async (d) => { await fetchWithAuth('/api/admin/bulk-bet', { method: 'POST', body: JSON.stringify(d) }); fetchPrivateData(); }}
-                                updateGameDrawTime={async (id, time) => { await fetchWithAuth(`/api/admin/games/${id}/draw-time`, { method: 'PUT', body: JSON.stringify({ newDrawTime: time }) }); fetchPrivateData(); }}
+                                approvePayouts={async (id: string) => { await fetchWithAuth(`/api/admin/games/${id}/approve-payouts`, { method: 'POST' }); await Promise.all([fetchPublicData(), fetchPrivateData()]); }}
+                                toggleGameVisibility={async (id: string) => { await fetchWithAuth(`/api/admin/games/${id}/toggle-visibility`, { method: 'PUT' }); await fetchPublicData(); }}
+                                topUpDealerWallet={async (id: string, amt: number) => { await fetchWithAuth('/api/admin/topup/dealer', { method: 'POST', body: JSON.stringify({ dealerId: id, amount: amt }) }); await fetchPrivateData(); }}
+                                withdrawFromDealerWallet={async (id: string, amt: number) => { await fetchWithAuth('/api/admin/withdraw/dealer', { method: 'POST', body: JSON.stringify({ dealerId: id, amount: amt }) }); await fetchPrivateData(); }}
                                 onRefreshData={async () => { await Promise.all([fetchPublicData(), fetchPrivateData()]); }} 
                             />
                         )}
