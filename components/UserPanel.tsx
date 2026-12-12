@@ -79,65 +79,58 @@ const GameCard: React.FC<{ game: Game; onPlay: (game: Game) => void; isRestricte
 
     return (
         <div className={`group relative flex flex-col bg-slate-900/40 rounded-2xl sm:rounded-3xl border border-white/5 transition-all duration-500 overflow-hidden ${!canPlay && !hasFinalWinner && !isRefunded ? 'opacity-70 grayscale-[0.3]' : 'hover:border-amber-500/30 hover:bg-slate-900/60 hover:-translate-y-0.5'}`}>
-            <div className="absolute top-0 left-0 w-full h-16 sm:h-20 bg-gradient-to-b from-white/5 to-transparent pointer-events-none"></div>
+            <div className="absolute top-0 left-0 w-full h-20 bg-gradient-to-b from-white/5 to-transparent pointer-events-none"></div>
             
-            <div className="p-3.5 sm:p-4 relative z-10 h-full flex flex-col">
-                <div className="flex justify-between items-center mb-3 gap-2">
+            <div className="p-5 sm:p-6 relative z-10 h-full flex flex-col">
+                <div className="flex justify-between items-center mb-4 gap-3">
                     <div className="relative shrink-0">
-                        <div className="absolute -inset-1.5 bg-amber-500/20 blur-lg rounded-full opacity-0 group-hover:opacity-100 transition-opacity"></div>
-                        <img src={logo} alt={game.name} className="relative w-10 h-10 sm:w-12 sm:h-12 rounded-xl sm:rounded-2xl border-2 border-white/5 object-cover shadow-xl" />
+                        <div className="absolute -inset-2 bg-amber-500/20 blur-xl rounded-full opacity-0 group-hover:opacity-100 transition-opacity"></div>
+                        <img src={logo} alt={game.name} className="relative w-14 h-14 sm:w-16 sm:h-16 rounded-2xl border-2 border-white/5 object-cover shadow-xl" />
                     </div>
                     <div className="text-right min-w-0">
-                        <h3 className="text-base sm:text-lg font-black text-white russo tracking-tighter leading-none mb-1 truncate uppercase">{game.name}</h3>
-                        <p className="text-[9px] sm:text-[10px] font-bold text-slate-500 uppercase tracking-wider">Draw @ {formatTime12h(game.drawTime)}</p>
+                        <h3 className="text-xl sm:text-2xl font-black text-white russo tracking-tighter leading-none mb-1.5 truncate uppercase">{game.name}</h3>
+                        <p className="text-[10px] sm:text-xs font-bold text-slate-400 uppercase tracking-wider">Draw @ {formatTime12h(game.drawTime)}</p>
                     </div>
                 </div>
 
-                <div className="space-y-2.5 flex-grow flex flex-col justify-end">
-                    <div className="bg-slate-950/60 rounded-xl sm:rounded-2xl p-2.5 sm:p-3 border border-white/5 text-center min-h-[62px] sm:min-h-[70px] flex flex-col justify-center">
+                <div className="space-y-3.5 flex-grow flex flex-col justify-end">
+                    <div className="bg-slate-950/60 rounded-2xl p-3.5 sm:p-4 border border-white/5 text-center min-h-[82px] sm:min-h-[92px] flex flex-col justify-center">
                         {isRefunded ? (
                             <>
-                                <span className="text-[8px] font-black text-sky-400 uppercase tracking-[0.2em] mb-0.5">No Result · Refund</span>
-                                <span className="text-sm sm:text-base font-black text-sky-300 russo uppercase">100% Refunded</span>
+                                <span className="text-[9px] font-black text-sky-400 uppercase tracking-[0.2em] mb-1">No Result · Refund</span>
+                                <span className="text-base sm:text-lg font-black text-sky-300 russo uppercase">100% Refunded</span>
                             </>
                         ) : hasFinalWinner ? (
                             <>
-                                <span className="text-[8px] font-black text-emerald-500 uppercase tracking-[0.25em] mb-0.5">Final Outcome</span>
-                                <span className="text-2xl sm:text-3xl font-black text-white russo gold-shimmer">{game.winningNumber}</span>
+                                <span className="text-[9px] font-black text-emerald-500 uppercase tracking-[0.25em] mb-1">Final Outcome</span>
+                                <span className="text-3xl sm:text-4xl font-black text-white russo gold-shimmer">{game.winningNumber}</span>
                             </>
                         ) : isPartialAK ? (
                             <>
-                                <span className="text-[8px] font-black text-purple-400 uppercase tracking-[0.2em] mb-0.5">Open Digit Drawn</span>
-                                <span className="text-2xl sm:text-3xl font-black text-amber-400 russo">{game.winningNumber}</span>
-                                <span className="text-[8px] font-mono text-purple-300/80 uppercase mt-0.5">Awaiting AKC Close</span>
+                                <span className="text-[9px] font-black text-purple-400 uppercase tracking-[0.2em] mb-1">Open Digit Drawn</span>
+                                <span className="text-3xl sm:text-4xl font-black text-amber-400 russo">{game.winningNumber}</span>
+                                <span className="text-[9px] font-mono text-purple-300/80 uppercase mt-1">Awaiting AKC Close</span>
                             </>
                         ) : status === 'OPEN' || status === 'SOON' ? (
                             <>
-                                <span className="text-[8px] font-black text-amber-500/60 uppercase tracking-[0.25em] mb-0.5">
+                                <span className="text-[9px] font-black text-amber-500/70 uppercase tracking-[0.25em] mb-1">
                                     {status === 'OPEN' ? 'Closes In' : 'Market Status'}
                                 </span>
-                                <span className={`text-lg sm:text-2xl font-black font-mono tracking-tighter ${status === 'OPEN' ? 'text-amber-400' : 'text-sky-400 text-sm sm:text-base'}`}>{countdownText}</span>
+                                <span className={`text-2xl sm:text-3xl font-black font-mono tracking-tighter ${status === 'OPEN' ? 'text-amber-400' : 'text-sky-400 text-base sm:text-lg'}`}>{countdownText}</span>
                             </>
                         ) : (
                             <>
-                                <span className="text-[8px] font-black text-slate-500 uppercase tracking-[0.25em] mb-0.5">Status</span>
-                                <span className="text-sm sm:text-base font-black text-slate-400 russo uppercase tracking-tighter">Market Closed</span>
+                                <span className="text-[9px] font-black text-slate-500 uppercase tracking-[0.25em] mb-1">Status</span>
+                                <span className="text-base sm:text-lg font-black text-slate-400 russo uppercase tracking-tighter">Market Closed</span>
                             </>
                         )}
                     </div>
-
-                    {(game.winnerPool ?? 0) > 0 && !isRefunded && (
-                        <div className="flex items-center justify-between px-2.5 py-1 rounded-lg bg-emerald-500/10 border border-emerald-500/20 text-[9px] font-mono">
-                            <span className="text-emerald-400 uppercase font-black tracking-wider">90% Pool</span>
-                            <span className="text-white font-bold truncate ml-1">PKR {(game.winnerPool || 0).toLocaleString()}</span>
-                        </div>
-                    )}
 
                     <button 
                         type="button"
                         onClick={() => onPlay(game)} 
                         disabled={!canPlay}
-                        className={`w-full py-2.5 sm:py-3 rounded-xl sm:rounded-2xl font-black text-[10px] sm:text-[11px] uppercase tracking-[0.18em] transition-all duration-300 transform active:scale-95 ${
+                        className={`w-full py-3.5 sm:py-4 rounded-2xl font-black text-xs sm:text-sm uppercase tracking-[0.2em] transition-all duration-300 transform active:scale-95 ${
                             isRefunded
                             ? 'bg-sky-500/10 text-sky-400 border border-sky-500/30 cursor-default'
                             : hasFinalWinner 
@@ -189,7 +182,7 @@ const BettingModal: React.FC<{
     const calculatedNumbers = useMemo(() => {
         const rawList = numbers.split(/[-,.\s\n\r]+/).filter(n => n.trim().length > 0).map(n => n.trim());
         if (subGameType === SubGameType.Combo) {
-            const digits = rawList.join('').split('').filter((v, i, a) => a.indexOf(v) === i);
+            const digits = rawList.join('').replace(/\D/g, '').split('').filter((v, i, a) => a.indexOf(v) === i).slice(0, 6);
             const combos: string[] = [];
             for (let i = 0; i < digits.length; i++) {
                 for (let j = 0; j < digits.length; j++) {
@@ -219,6 +212,14 @@ const BettingModal: React.FC<{
             const digitsOnly = val.replace(/\D/g, '');
             const singles = digitsOnly.split('');
             setNumbers(singles.join(', '));
+        } else if (subGameType === SubGameType.Combo) {
+            const uniqueDigits: string[] = [];
+            for (const ch of val.replace(/\D/g, '')) {
+                if (!uniqueDigits.includes(ch) && uniqueDigits.length < 6) {
+                    uniqueDigits.push(ch);
+                }
+            }
+            setNumbers(uniqueDigits.join(''));
         } else {
             setNumbers(val);
         }
@@ -256,7 +257,7 @@ const BettingModal: React.FC<{
         [SubGameType.OneDigitOpen]: { label: 'Open', desc: 'Enter first digit (0-9)', color: 'sky' },
         [SubGameType.OneDigitClose]: { label: 'Close', desc: 'Enter second digit (0-9)', color: 'emerald' },
         [SubGameType.Bulk]: { label: 'Bulk', desc: 'Paste multiple pairs at once', color: 'indigo' },
-        [SubGameType.Combo]: { label: 'Combo', desc: 'Combines all digits entered into pairs', color: 'pink' }
+        [SubGameType.Combo]: { label: 'Combo', desc: 'Combines up to 6 unique digits into pairs (max 6 digits)', color: 'pink' }
     };
 
     return (
@@ -305,7 +306,12 @@ const BettingModal: React.FC<{
                         </div>
 
                         <div className={`space-y-2 ${isClosed ? 'opacity-50 pointer-events-none' : ''}`}>
-                            <label className="text-[9px] font-black text-slate-500 uppercase tracking-widest ml-1">{modeInfo[subGameType].desc}</label>
+                            <div className="flex items-center justify-between gap-2">
+                                <label className="text-[9px] font-black text-slate-500 uppercase tracking-widest ml-1">{modeInfo[subGameType].desc}</label>
+                                {subGameType === SubGameType.Combo && (
+                                    <span className="text-[9px] font-mono font-bold text-amber-400">{numbers.length}/6 digits</span>
+                                )}
+                            </div>
                             {subGameType === SubGameType.Bulk ? (
                                 <textarea 
                                     rows={4} value={numbers} onChange={handleNumberInputChange}
@@ -316,8 +322,9 @@ const BettingModal: React.FC<{
                             ) : (
                                 <input 
                                     type="text" value={numbers} onChange={handleNumberInputChange}
+                                    maxLength={subGameType === SubGameType.Combo ? 6 : undefined}
                                     className="w-full bg-slate-950/80 p-4 rounded-2xl border border-white/10 focus:ring-2 focus:ring-amber-500/50 focus:outline-none text-white font-mono placeholder-slate-800"
-                                    placeholder={subGameType === SubGameType.Combo ? "Enter digits (e.g. 123)" : "Enter number(s)"}
+                                    placeholder={subGameType === SubGameType.Combo ? "Enter up to 6 digits (e.g. 123456)" : "Enter number(s)"}
                                     disabled={isClosed}
                                 />
                             )}
@@ -352,7 +359,6 @@ const BettingModal: React.FC<{
                             <div>
                                 <p className="text-[8px] font-black text-slate-500 uppercase tracking-widest mb-1">Total Stake</p>
                                 <p className="text-xl font-black text-white russo tracking-tighter">PKR {totalStake.toLocaleString()}</p>
-                                <p className="text-[8px] font-mono text-emerald-400/80 mt-1 uppercase tracking-wider">90% Pool to Winners • 10% Comm</p>
                             </div>
                             <button
                                 onClick={handleConfirm}
@@ -609,7 +615,7 @@ const UserPanel: React.FC<any> = ({ user, games, bets, placeBet }) => {
                         Draw Audits &amp; Proofs
                     </button>
                 </div>
-                <div className="grid grid-cols-2 md:grid-cols-3 xl:grid-cols-4 gap-2.5 sm:gap-4 lg:gap-5">
+                <div className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-3 gap-4 sm:gap-5">
                     {(games || []).map((g: Game) => <GameCard key={g.id} game={g} onPlay={(game) => { setApiError(null); setSelectedGame(game); }} isRestricted={(user && user.isRestricted) || false} />)}
                 </div>
             </div>

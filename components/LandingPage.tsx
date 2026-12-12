@@ -75,13 +75,6 @@ const GameDisplayCard: React.FC<{ game: Game; onClick: () => void }> = ({ game, 
                         </>
                     )}
                 </div>
-
-                {(game.winnerPool ?? 0) > 0 && !isRefunded && (
-                    <div className="w-full mt-3 px-3 py-1.5 rounded-xl bg-emerald-500/10 border border-emerald-500/20 flex items-center justify-between text-[9px] font-mono">
-                        <span className="text-emerald-400 font-black uppercase">90% Pool</span>
-                        <span className="text-white font-bold">PKR {(game.winnerPool || 0).toLocaleString()}</span>
-                    </div>
-                )}
             </div>
             
             <div className="absolute bottom-0 right-0 p-2 opacity-0 group-hover:opacity-100 transition-opacity">
