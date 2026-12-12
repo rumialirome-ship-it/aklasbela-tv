@@ -2358,6 +2358,9 @@ const placeBulkBets = (uId, gId, groups, placedBy = 'USER') => {
             if (rawGame.name === 'AKC' && subType !== '1 Digit Close') {
                 throw { status: 400, message: 'AKC only accepts 1 Digit Close (0-9) entries.' };
             }
+            if (rawGame.name === 'AK' && subType === '1 Digit Close') {
+                throw { status: 400, message: 'AK does not accept 1 Digit Close; place Close entries on AKC.' };
+            }
             if (!Array.isArray(g.numbers) || g.numbers.length === 0) {
                 throw { status: 400, message: 'Each ticket group must contain at least one number.' };
             }

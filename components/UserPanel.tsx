@@ -41,27 +41,27 @@ const ACCENT_LINE_MAP: Record<string, string> = {
     'text-emerald-400': 'via-emerald-400/30',
 };
 
-const StatCard: React.FC<{ title: string; value: string | number; icon: React.ReactNode; color: string }> = ({ title, value, icon, color }) => (
-    <div className="relative overflow-hidden bg-slate-900/60 border border-white/5 rounded-2xl p-4 sm:p-5 group transition-all duration-500 hover:border-white/10 hover:bg-slate-900/80 shadow-2xl">
-        <div className={`absolute top-0 right-0 p-3 opacity-10 group-hover:opacity-20 transition-opacity ${color}`}>
+const StatCard: React.FC<{ title: string; value: string | number; icon: React.ReactNode; color: string; className?: string }> = ({ title, value, icon, color, className = '' }) => (
+    <div className={`relative overflow-hidden bg-slate-900/60 border border-white/5 rounded-2xl p-3 sm:p-4 group transition-all duration-500 hover:border-white/10 hover:bg-slate-900/80 shadow-xl ${className}`}>
+        <div className={`absolute top-0 right-0 p-2.5 opacity-10 group-hover:opacity-20 transition-opacity ${color}`}>
             {icon}
         </div>
-        <p className="text-[9px] sm:text-[10px] font-black text-slate-500 uppercase tracking-[0.2em] mb-1">{title}</p>
-        <p className={`text-xl sm:text-2xl font-black russo tracking-tighter ${color} drop-shadow-sm truncate`}>{value}</p>
+        <p className="text-[9px] sm:text-[10px] font-black text-slate-500 uppercase tracking-[0.18em] mb-0.5">{title}</p>
+        <p className={`text-lg sm:text-xl font-black russo tracking-tighter ${color} drop-shadow-sm truncate`}>{value}</p>
         <div className={`absolute bottom-0 left-0 h-1 w-0 group-hover:w-full transition-all duration-700 bg-gradient-to-r from-transparent ${ACCENT_LINE_MAP[color] || 'via-amber-500/30'} to-transparent`}></div>
     </div>
 );
 
 const ActivityTab: React.FC<{ active: boolean; onClick: () => void; label: string; icon: React.ReactNode }> = ({ active, onClick, label, icon }) => (
     <button
+        type="button"
         onClick={onClick}
-        className={`flex items-center gap-2 sm:gap-3 px-4 sm:px-6 py-2.5 sm:py-3 rounded-xl text-[10px] sm:text-xs font-black uppercase tracking-widest transition-all duration-300 ${
+        className={`flex items-center gap-2 px-3.5 sm:px-5 py-2 sm:py-2.5 rounded-xl text-[10px] sm:text-xs font-black uppercase tracking-widest transition-all duration-300 ${
             active ? 'bg-amber-500 text-slate-950 shadow-[0_0_25px_rgba(245,158,11,0.2)]' : 'text-slate-500 hover:text-slate-300 hover:bg-white/5'
         }`}
     >
         <span className={active ? 'animate-pulse' : ''}>{icon}</span>
-        <span className="hidden xs:inline">{label}</span>
-        <span className="xs:hidden">{label.split(' ')[0]}</span>
+        <span>{label}</span>
     </button>
 );
 
@@ -78,65 +78,66 @@ const GameCard: React.FC<{ game: Game; onPlay: (game: Game) => void; isRestricte
     const logo = getDynamicLogo(game.name);
 
     return (
-        <div className={`group relative flex flex-col bg-slate-900/40 rounded-3xl border border-white/5 transition-all duration-500 overflow-hidden ${!canPlay && !hasFinalWinner && !isRefunded ? 'opacity-70 grayscale-[0.3]' : 'hover:border-amber-500/30 hover:bg-slate-900/60 hover:-translate-y-1'}`}>
-            <div className="absolute top-0 left-0 w-full h-24 sm:h-32 bg-gradient-to-b from-white/5 to-transparent pointer-events-none"></div>
+        <div className={`group relative flex flex-col bg-slate-900/40 rounded-2xl sm:rounded-3xl border border-white/5 transition-all duration-500 overflow-hidden ${!canPlay && !hasFinalWinner && !isRefunded ? 'opacity-70 grayscale-[0.3]' : 'hover:border-amber-500/30 hover:bg-slate-900/60 hover:-translate-y-0.5'}`}>
+            <div className="absolute top-0 left-0 w-full h-16 sm:h-20 bg-gradient-to-b from-white/5 to-transparent pointer-events-none"></div>
             
-            <div className="p-5 sm:p-6 relative z-10 h-full flex flex-col">
-                <div className="flex justify-between items-start mb-4 sm:mb-6">
+            <div className="p-3.5 sm:p-4 relative z-10 h-full flex flex-col">
+                <div className="flex justify-between items-center mb-3 gap-2">
                     <div className="relative shrink-0">
-                        <div className="absolute -inset-2 bg-amber-500/20 blur-xl rounded-full opacity-0 group-hover:opacity-100 transition-opacity"></div>
-                        <img src={logo} alt={game.name} className="relative w-12 h-12 sm:w-14 sm:h-14 rounded-2xl border-2 border-white/5 object-cover shadow-2xl" />
+                        <div className="absolute -inset-1.5 bg-amber-500/20 blur-lg rounded-full opacity-0 group-hover:opacity-100 transition-opacity"></div>
+                        <img src={logo} alt={game.name} className="relative w-10 h-10 sm:w-12 sm:h-12 rounded-xl sm:rounded-2xl border-2 border-white/5 object-cover shadow-xl" />
                     </div>
-                    <div className="text-right ml-2">
-                        <h3 className="text-lg sm:text-xl font-black text-white russo tracking-tighter leading-none mb-1 truncate max-w-[120px] sm:max-w-none uppercase">{game.name}</h3>
-                        <p className="text-[10px] font-bold text-slate-500 uppercase tracking-widest">Draw @ {formatTime12h(game.drawTime)}</p>
+                    <div className="text-right min-w-0">
+                        <h3 className="text-base sm:text-lg font-black text-white russo tracking-tighter leading-none mb-1 truncate uppercase">{game.name}</h3>
+                        <p className="text-[9px] sm:text-[10px] font-bold text-slate-500 uppercase tracking-wider">Draw @ {formatTime12h(game.drawTime)}</p>
                     </div>
                 </div>
 
-                <div className="space-y-4 flex-grow flex flex-col justify-end">
-                    <div className="bg-slate-950/60 rounded-2xl p-3 sm:p-4 border border-white/5 text-center min-h-[80px] sm:min-h-[90px] flex flex-col justify-center">
+                <div className="space-y-2.5 flex-grow flex flex-col justify-end">
+                    <div className="bg-slate-950/60 rounded-xl sm:rounded-2xl p-2.5 sm:p-3 border border-white/5 text-center min-h-[62px] sm:min-h-[70px] flex flex-col justify-center">
                         {isRefunded ? (
                             <>
-                                <span className="text-[8px] sm:text-[9px] font-black text-sky-400 uppercase tracking-[0.25em] mb-1">No Result · Refund Policy</span>
-                                <span className="text-lg sm:text-xl font-black text-sky-300 russo uppercase">100% Refunded</span>
+                                <span className="text-[8px] font-black text-sky-400 uppercase tracking-[0.2em] mb-0.5">No Result · Refund</span>
+                                <span className="text-sm sm:text-base font-black text-sky-300 russo uppercase">100% Refunded</span>
                             </>
                         ) : hasFinalWinner ? (
                             <>
-                                <span className="text-[8px] sm:text-[9px] font-black text-emerald-500 uppercase tracking-[0.3em] mb-1">Final Outcome</span>
-                                <span className="text-3xl sm:text-4xl font-black text-white russo gold-shimmer">{game.winningNumber}</span>
+                                <span className="text-[8px] font-black text-emerald-500 uppercase tracking-[0.25em] mb-0.5">Final Outcome</span>
+                                <span className="text-2xl sm:text-3xl font-black text-white russo gold-shimmer">{game.winningNumber}</span>
                             </>
                         ) : isPartialAK ? (
                             <>
-                                <span className="text-[8px] sm:text-[9px] font-black text-purple-400 uppercase tracking-[0.3em] mb-1">Open Digit Drawn</span>
-                                <span className="text-3xl sm:text-4xl font-black text-amber-400 russo">{game.winningNumber}</span>
-                                <span className="text-[8px] font-mono text-purple-300/80 uppercase mt-1">Awaiting AKC Close</span>
+                                <span className="text-[8px] font-black text-purple-400 uppercase tracking-[0.2em] mb-0.5">Open Digit Drawn</span>
+                                <span className="text-2xl sm:text-3xl font-black text-amber-400 russo">{game.winningNumber}</span>
+                                <span className="text-[8px] font-mono text-purple-300/80 uppercase mt-0.5">Awaiting AKC Close</span>
                             </>
                         ) : status === 'OPEN' || status === 'SOON' ? (
                             <>
-                                <span className="text-[8px] sm:text-[9px] font-black text-amber-500/60 uppercase tracking-[0.3em] mb-1">
-                                    {status === 'OPEN' ? 'Market Closes In' : 'Market Status'}
+                                <span className="text-[8px] font-black text-amber-500/60 uppercase tracking-[0.25em] mb-0.5">
+                                    {status === 'OPEN' ? 'Closes In' : 'Market Status'}
                                 </span>
-                                <span className={`text-2xl sm:text-3xl font-black font-mono tracking-tighter ${status === 'OPEN' ? 'text-amber-400' : 'text-sky-400 text-lg'}`}>{countdownText}</span>
+                                <span className={`text-lg sm:text-2xl font-black font-mono tracking-tighter ${status === 'OPEN' ? 'text-amber-400' : 'text-sky-400 text-sm sm:text-base'}`}>{countdownText}</span>
                             </>
                         ) : (
                             <>
-                                <span className="text-[8px] sm:text-[9px] font-black text-slate-500 uppercase tracking-[0.3em] mb-1">Status</span>
-                                <span className="text-base sm:text-lg font-black text-slate-400 russo uppercase tracking-tighter">Market Closed</span>
+                                <span className="text-[8px] font-black text-slate-500 uppercase tracking-[0.25em] mb-0.5">Status</span>
+                                <span className="text-sm sm:text-base font-black text-slate-400 russo uppercase tracking-tighter">Market Closed</span>
                             </>
                         )}
                     </div>
 
                     {(game.winnerPool ?? 0) > 0 && !isRefunded && (
-                        <div className="flex items-center justify-between px-3 py-1.5 rounded-xl bg-emerald-500/10 border border-emerald-500/20 text-[9px] font-mono">
-                            <span className="text-emerald-400 uppercase font-black tracking-wider">90% Winner Pool</span>
-                            <span className="text-white font-bold">PKR {(game.winnerPool || 0).toLocaleString()}</span>
+                        <div className="flex items-center justify-between px-2.5 py-1 rounded-lg bg-emerald-500/10 border border-emerald-500/20 text-[9px] font-mono">
+                            <span className="text-emerald-400 uppercase font-black tracking-wider">90% Pool</span>
+                            <span className="text-white font-bold truncate ml-1">PKR {(game.winnerPool || 0).toLocaleString()}</span>
                         </div>
                     )}
 
                     <button 
+                        type="button"
                         onClick={() => onPlay(game)} 
                         disabled={!canPlay}
-                        className={`w-full py-3.5 sm:py-4 rounded-2xl font-black text-[10px] sm:text-[11px] uppercase tracking-[0.2em] transition-all duration-300 transform active:scale-95 ${
+                        className={`w-full py-2.5 sm:py-3 rounded-xl sm:rounded-2xl font-black text-[10px] sm:text-[11px] uppercase tracking-[0.18em] transition-all duration-300 transform active:scale-95 ${
                             isRefunded
                             ? 'bg-sky-500/10 text-sky-400 border border-sky-500/30 cursor-default'
                             : hasFinalWinner 
@@ -204,7 +205,9 @@ const BettingModal: React.FC<{
 
     const availableModes = game.name === 'AKC'
         ? [SubGameType.OneDigitClose]
-        : [SubGameType.TwoDigit, SubGameType.OneDigitOpen, SubGameType.OneDigitClose, SubGameType.Bulk, SubGameType.Combo];
+        : game.name === 'AK'
+            ? [SubGameType.TwoDigit, SubGameType.OneDigitOpen, SubGameType.Bulk, SubGameType.Combo]
+            : [SubGameType.TwoDigit, SubGameType.OneDigitOpen, SubGameType.OneDigitClose, SubGameType.Bulk, SubGameType.Combo];
 
     const handleNumberInputChange = (e: React.ChangeEvent<HTMLInputElement | HTMLTextAreaElement>) => {
         const val = e.target.value;
@@ -257,18 +260,21 @@ const BettingModal: React.FC<{
     };
 
     return (
-        <div className="fixed inset-0 z-[9999] bg-slate-950/95 backdrop-blur-2xl flex items-center justify-center p-4 overflow-y-auto no-scrollbar">
-            <div className="bg-slate-900 border border-white/10 rounded-[2.5rem] w-full max-w-lg overflow-hidden shadow-2xl animate-fade-in my-auto">
-                <div className="p-8 sm:p-10">
+        <div
+            onClick={(e) => { if (e.target === e.currentTarget) onClose(); }}
+            className="fixed inset-0 z-[9999] bg-slate-950/95 backdrop-blur-2xl flex items-start sm:items-center justify-center p-3 sm:p-4 overflow-y-auto no-scrollbar"
+        >
+            <div className="bg-slate-900 border border-white/10 rounded-[2rem] sm:rounded-[2.5rem] w-full max-w-lg overflow-hidden shadow-2xl animate-fade-in my-auto">
+                <div className="p-6 sm:p-8">
                     <div className="flex justify-between items-start mb-8">
                         <div>
                             <h3 className="text-2xl font-black text-white russo tracking-tighter mb-1 uppercase">GAME TICKET</h3>
                             <p className="text-[10px] font-bold text-slate-500 uppercase tracking-widest">{game.name} // Draw @ {formatTime12h(game.drawTime)}</p>
                         </div>
-                        <button onClick={onClose} className="p-2 hover:bg-white/5 rounded-full text-slate-500 hover:text-white transition-all">{Icons.close}</button>
+                        <button type="button" onClick={onClose} aria-label="Close modal" className="w-10 h-10 flex items-center justify-center bg-white/5 hover:bg-red-500/20 rounded-xl text-slate-300 hover:text-white transition-all cursor-pointer">{Icons.close}</button>
                     </div>
 
-                    <div className="space-y-6">
+                    <div className="space-y-5">
                         {isClosed && (
                            <div className="p-4 bg-red-500/10 border border-red-500/20 rounded-xl text-red-400 text-center">
                                <p className="text-[10px] font-black uppercase tracking-widest">MARKET CLOSED</p>
@@ -279,7 +285,7 @@ const BettingModal: React.FC<{
                         {(game.name === 'AK' || game.name === 'AKC') && (
                             <div className="p-3 bg-purple-500/10 border border-purple-500/20 rounded-xl text-purple-200 text-[10px] leading-relaxed">
                                 {game.name === 'AK'
-                                    ? 'AK draws the 1st (Open) digit first, then combines with AKC (Close) to form the final 2-digit result—distributing 1-Digit Open, Close, and combined 2-Digit prizes.'
+                                    ? 'AK accepts 1-Digit Open and 2-Digit entries (Bulk & Combo included). Place 1-Digit Close bets in AKC—both combine into the final 2-digit AK result.'
                                     : 'AKC (C = Close) draws the 2nd digit after AK and combines with AK Open digit to settle both AKC Close and AK combined 2-Digit prizes.'}
                             </div>
                         )}
@@ -433,10 +439,10 @@ const ActivityCenter: React.FC<{ bets: Bet[]; games: Game[]; user: User }> = ({ 
     const inputClass = "bg-slate-950/50 border border-white/5 rounded-xl p-2.5 text-[9px] sm:text-[10px] font-black uppercase tracking-widest text-slate-300 focus:ring-1 focus:ring-amber-500/50 outline-none transition-all w-full sm:w-auto";
 
     return (
-        <div className="mt-10 sm:mt-16 bg-slate-900/30 rounded-[1.5rem] sm:rounded-[2rem] border border-white/5 p-4 sm:p-8 backdrop-blur-xl">
-            <div className="flex flex-col lg:flex-row justify-between items-start lg:items-center gap-6 mb-8 sm:mb-10">
-                <div className="flex flex-wrap items-center gap-3 w-full sm:w-auto">
-                    <div className="flex gap-1.5 sm:gap-2 p-1 sm:p-1.5 bg-slate-950/40 rounded-2xl border border-white/5 overflow-x-auto no-scrollbar">
+        <div className="mt-6 sm:mt-8 bg-slate-900/30 rounded-2xl sm:rounded-[2rem] border border-white/5 p-3.5 sm:p-6 backdrop-blur-xl">
+            <div className="flex flex-col lg:flex-row justify-between items-start lg:items-center gap-3 sm:gap-4 mb-4 sm:mb-6">
+                <div className="flex flex-wrap items-center gap-2.5 w-full sm:w-auto">
+                    <div className="flex gap-1.5 p-1 bg-slate-950/40 rounded-2xl border border-white/5 overflow-x-auto no-scrollbar">
                         <ActivityTab active={activeTab === 'history'} onClick={() => setActiveTab('history')} label="History" icon={Icons.clipboardList} />
                         <ActivityTab active={activeTab === 'ledger'} onClick={() => setActiveTab('ledger')} label="Ledger" icon={Icons.bookOpen} />
                     </div>
@@ -448,49 +454,49 @@ const ActivityCenter: React.FC<{ bets: Bet[]; games: Game[]; user: User }> = ({ 
                         {selectedDate ? `Archive: ${selectedDate}` : 'Current Daily Cycle'}
                     </span>
                 </div>
-                <div className="flex flex-col sm:flex-row flex-wrap gap-3 items-center w-full lg:w-auto">
+                <div className="flex flex-col sm:flex-row flex-wrap gap-2.5 items-center w-full lg:w-auto">
                     <div className="flex gap-2 items-center w-full sm:w-auto">
                         <input type="date" max={getTodayDateString()} value={selectedDate} onChange={e => setSelectedDate(e.target.value)} className={inputClass} aria-label="Filter by date" />
                     </div>
                     <div className="flex gap-2 w-full sm:w-auto">
                         {activeTab === 'history' && (
-                            <div className="relative flex-grow sm:w-48">
+                            <div className="relative flex-grow sm:w-44">
                                 <span className="absolute left-3 top-1/2 -translate-y-1/2 text-slate-600 scale-75">{Icons.search}</span>
                                 <input type="text" placeholder="Search..." value={search} onChange={e => setSearch(e.target.value)} className={inputClass + " pl-10"} />
                             </div>
                         )}
-                        <button onClick={() => { setSelectedDate(''); setSearch(''); }} className="shrink-0 px-4 py-2.5 rounded-xl border border-white/5 text-[9px] sm:text-[10px] font-black uppercase tracking-widest text-slate-500 hover:text-white hover:bg-white/5 transition-all">Current Cycle</button>
+                        <button type="button" onClick={() => { setSelectedDate(''); setSearch(''); }} className="shrink-0 px-3.5 py-2.5 rounded-xl border border-white/5 text-[9px] sm:text-[10px] font-black uppercase tracking-widest text-slate-400 hover:text-white hover:bg-white/5 transition-all">Current Cycle</button>
                     </div>
                 </div>
             </div>
 
-            <div className="overflow-x-auto no-scrollbar -mx-4 sm:mx-0 px-4 sm:px-0">
-                <table className="w-full text-left min-w-[650px]">
+            <div className="overflow-x-auto no-scrollbar -mx-3.5 sm:mx-0 px-3.5 sm:px-0">
+                <table className="w-full text-left min-w-[600px]">
                     <thead className="border-b border-white/5">
                         <tr>
-                            <th className="p-4 text-[8px] sm:text-[9px] font-black uppercase tracking-[0.3em] text-slate-600">Timestamp</th>
+                            <th className="p-3 sm:p-3.5 text-[8px] sm:text-[9px] font-black uppercase tracking-[0.25em] text-slate-600">Timestamp</th>
                             {activeTab === 'history' ? (
                                 <>
-                                    <th className="p-4 text-[8px] sm:text-[9px] font-black uppercase tracking-[0.3em] text-slate-600">Game / Type</th>
-                                    <th className="p-4 text-[8px] sm:text-[9px] font-black uppercase tracking-[0.3em] text-slate-600 text-right">Stake</th>
-                                    <th className="p-4 text-[8px] sm:text-[9px] font-black uppercase tracking-[0.3em] text-slate-600 text-right">Winning</th>
-                                    <th className="p-4 text-[8px] sm:text-[9px] font-black uppercase tracking-[0.3em] text-slate-600 text-right">Status</th>
+                                    <th className="p-3 sm:p-3.5 text-[8px] sm:text-[9px] font-black uppercase tracking-[0.25em] text-slate-600">Game / Type</th>
+                                    <th className="p-3 sm:p-3.5 text-[8px] sm:text-[9px] font-black uppercase tracking-[0.25em] text-slate-600 text-right">Stake</th>
+                                    <th className="p-3 sm:p-3.5 text-[8px] sm:text-[9px] font-black uppercase tracking-[0.25em] text-slate-600 text-right">Winning</th>
+                                    <th className="p-3 sm:p-3.5 text-[8px] sm:text-[9px] font-black uppercase tracking-[0.25em] text-slate-600 text-right">Status</th>
                                 </>
                             ) : (
                                 <>
-                                    <th className="p-4 text-[8px] sm:text-[9px] font-black uppercase tracking-[0.3em] text-slate-600">Description</th>
-                                    <th className="p-4 text-[8px] sm:text-[9px] font-black uppercase tracking-[0.3em] text-slate-600 text-right">Debit</th>
-                                    <th className="p-4 text-[8px] sm:text-[9px] font-black uppercase tracking-[0.3em] text-slate-600 text-right">Credit</th>
-                                    <th className="p-4 text-[8px] sm:text-[9px] font-black uppercase tracking-[0.3em] text-slate-600 text-right">Balance</th>
+                                    <th className="p-3 sm:p-3.5 text-[8px] sm:text-[9px] font-black uppercase tracking-[0.25em] text-slate-600">Description</th>
+                                    <th className="p-3 sm:p-3.5 text-[8px] sm:text-[9px] font-black uppercase tracking-[0.25em] text-slate-600 text-right">Debit</th>
+                                    <th className="p-3 sm:p-3.5 text-[8px] sm:text-[9px] font-black uppercase tracking-[0.25em] text-slate-600 text-right">Credit</th>
+                                    <th className="p-3 sm:p-3.5 text-[8px] sm:text-[9px] font-black uppercase tracking-[0.25em] text-slate-600 text-right">Balance</th>
                                 </>
                             )}
                         </tr>
                     </thead>
                     <tbody className="divide-y divide-white/5">
                         {isLoadingArchive ? (
-                            <tr><td colSpan={6} className="py-16 sm:py-20 text-center text-amber-400 font-bold uppercase text-[9px] sm:text-[10px] tracking-widest animate-pulse">Loading entries for {selectedDate}...</td></tr>
+                            <tr><td colSpan={6} className="py-8 sm:py-10 text-center text-amber-400 font-bold uppercase text-[9px] sm:text-[10px] tracking-widest animate-pulse">Loading entries for {selectedDate}...</td></tr>
                         ) : filteredData.length === 0 ? (
-                            <tr><td colSpan={6} className="py-16 sm:py-20 text-center text-slate-600 font-bold uppercase text-[9px] sm:text-[10px] tracking-widest">{selectedDate ? `No entries recorded on ${selectedDate}` : 'No entries in current daily cycle yet'}</td></tr>
+                            <tr><td colSpan={6} className="py-8 sm:py-10 text-center text-slate-600 font-bold uppercase text-[9px] sm:text-[10px] tracking-widest">{selectedDate ? `No entries recorded on ${selectedDate}` : 'No entries in current daily cycle yet'}</td></tr>
                         ) : filteredData.map((item: any) => {
                             if (activeTab === 'history') {
                                 const game = games.find(g => g.id === item.gameId);
@@ -575,35 +581,35 @@ const UserPanel: React.FC<any> = ({ user, games, bets, placeBet }) => {
     }, [bets, user]);
 
     return (
-        <div className="max-w-7xl mx-auto px-4 sm:px-6 lg:px-8 py-6 sm:py-10 animate-fade-in">
-            <div className="flex flex-col xl:flex-row gap-6 sm:gap-8 items-start justify-between mb-10 sm:mb-16">
-                <div className="space-y-2 w-full xl:w-auto">
-                    <div className="inline-block bg-amber-500/10 border border-amber-500/20 px-3 py-1 rounded-full text-[8px] sm:text-[9px] font-black text-amber-500 uppercase tracking-[0.3em] mb-2 animate-pulse">Account verified</div>
-                    <h1 className="text-3xl sm:text-4xl lg:text-5xl font-black text-white russo tracking-tighter leading-tight uppercase">GAME <span className="text-amber-500">TERMINAL</span></h1>
-                    <p className="text-slate-500 text-[11px] sm:text-sm font-medium">Verified session active for <span className="text-white font-bold">{(user && user.name) || 'Player'}</span></p>
+        <div className="max-w-7xl mx-auto px-3 sm:px-6 lg:px-8 py-4 sm:py-6 animate-fade-in">
+            <div className="flex flex-col lg:flex-row gap-4 sm:gap-6 lg:items-center justify-between mb-6 sm:mb-8">
+                <div className="space-y-1 w-full lg:w-auto">
+                    <div className="inline-block bg-amber-500/10 border border-amber-500/20 px-2.5 py-0.5 rounded-full text-[8px] sm:text-[9px] font-black text-amber-500 uppercase tracking-[0.25em] animate-pulse">Account verified</div>
+                    <h1 className="text-2xl sm:text-3xl lg:text-4xl font-black text-white russo tracking-tighter leading-tight uppercase">GAME <span className="text-amber-500">TERMINAL</span></h1>
+                    <p className="text-slate-500 text-[11px] sm:text-xs font-medium">Verified session active for <span className="text-white font-bold">{(user && user.name) || 'Player'}</span></p>
                 </div>
-                <div className="grid grid-cols-1 sm:grid-cols-3 gap-3 sm:gap-4 w-full xl:w-auto">
-                    <StatCard title="Wallet Liquidity" value={`PKR ${stats.netWorth.toLocaleString(undefined, {minimumFractionDigits: 2})}`} icon={Icons.wallet} color="text-amber-500" />
+                <div className="grid grid-cols-2 sm:grid-cols-3 gap-2.5 sm:gap-3.5 w-full lg:w-auto lg:min-w-[540px]">
+                    <StatCard className="col-span-2 sm:col-span-1" title="Wallet Liquidity" value={`PKR ${stats.netWorth.toLocaleString(undefined, {minimumFractionDigits: 2})}`} icon={Icons.wallet} color="text-amber-500" />
                     <StatCard title="Today's Stake" value={`PKR ${stats.todayVolume.toLocaleString()}`} icon={Icons.chartBar} color="text-cyan-400" />
                     <StatCard title="Entry Count" value={stats.activeTickets} icon={Icons.clipboardList} color="text-emerald-400" />
                 </div>
             </div>
 
-            <div className="mb-10">
-                <div className="flex flex-wrap items-center justify-between gap-4 mb-6 sm:mb-8">
-                    <div className="flex items-center gap-3">
-                        <div className="w-8 sm:w-10 h-1 bg-amber-500 rounded-full"></div>
-                        <h2 className="text-[10px] sm:text-xs font-black text-slate-500 uppercase tracking-[0.4em]">Available Markets</h2>
+            <div className="mb-6 sm:mb-8">
+                <div className="flex flex-wrap items-center justify-between gap-3 mb-4 sm:mb-5">
+                    <div className="flex items-center gap-2.5">
+                        <div className="w-6 sm:w-8 h-1 bg-amber-500 rounded-full"></div>
+                        <h2 className="text-[10px] sm:text-xs font-black text-slate-400 uppercase tracking-[0.35em]">Available Markets</h2>
                     </div>
                     <button
                         type="button"
                         onClick={() => setIsAuditModalOpen(true)}
-                        className="px-4 py-2 rounded-xl bg-emerald-500/10 border border-emerald-500/30 hover:border-emerald-400 text-emerald-400 text-[10px] font-black uppercase tracking-widest transition-colors"
+                        className="px-3.5 py-1.5 rounded-xl bg-emerald-500/10 border border-emerald-500/30 hover:border-emerald-400 text-emerald-400 text-[10px] font-black uppercase tracking-widest transition-colors"
                     >
                         Draw Audits &amp; Proofs
                     </button>
                 </div>
-                <div className="grid grid-cols-1 xs:grid-cols-2 lg:grid-cols-3 xl:grid-cols-4 gap-4 sm:gap-6 md:gap-8">
+                <div className="grid grid-cols-2 md:grid-cols-3 xl:grid-cols-4 gap-2.5 sm:gap-4 lg:gap-5">
                     {(games || []).map((g: Game) => <GameCard key={g.id} game={g} onPlay={(game) => { setApiError(null); setSelectedGame(game); }} isRestricted={(user && user.isRestricted) || false} />)}
                 </div>
             </div>

@@ -41,15 +41,34 @@ const MODAL_THEME_CLASSES: Record<string, { border: string; title: string }> = {
 };
 
 const Modal: React.FC<{ isOpen: boolean; onClose: () => void; title: string; children: React.ReactNode; size?: 'md' | 'lg' | 'xl'; themeColor?: 'emerald' | 'amber' | 'cyan' | 'red' }> = ({ isOpen, onClose, title, children, size = 'md', themeColor = 'emerald' }) => {
+    useEffect(() => {
+        if (!isOpen) return;
+        const onKeyDown = (e: KeyboardEvent) => {
+            if (e.key === 'Escape') onClose();
+        };
+        window.addEventListener('keydown', onKeyDown);
+        return () => window.removeEventListener('keydown', onKeyDown);
+    }, [isOpen, onClose]);
+
     if (!isOpen) return null;
     const sizeClasses: Record<string, string> = { md: 'max-w-md', lg: 'max-w-3xl', xl: 'max-w-5xl' };
     const theme = MODAL_THEME_CLASSES[themeColor] || MODAL_THEME_CLASSES.emerald;
     return (
-        <div className="fixed inset-0 bg-black bg-opacity-80 backdrop-blur-sm flex justify-center items-center z-50 p-4 overflow-y-auto">
-            <div className={`bg-slate-900/95 rounded-xl shadow-2xl w-full border ${theme.border} ${sizeClasses[size]} flex flex-col my-auto max-h-[95vh]`}>
-                <div className="flex justify-between items-center p-4 sm:p-5 border-b border-slate-700 flex-shrink-0">
-                    <h3 className={`text-base sm:text-lg font-bold ${theme.title} uppercase tracking-widest`}>{title}</h3>
-                    <button onClick={onClose} className="text-slate-400 hover:text-white p-1">{Icons.close}</button>
+        <div
+            onClick={(e) => { if (e.target === e.currentTarget) onClose(); }}
+            className="fixed inset-0 bg-black bg-opacity-85 backdrop-blur-sm flex justify-center items-start sm:items-center z-[120] p-3 sm:p-4 overflow-y-auto"
+        >
+            <div className={`bg-slate-900/95 rounded-xl shadow-2xl w-full border ${theme.border} ${sizeClasses[size]} flex flex-col my-auto max-h-[92vh] relative z-10`}>
+                <div className="flex justify-between items-center gap-3 p-4 sm:p-5 border-b border-slate-700 flex-shrink-0">
+                    <h3 className={`text-base sm:text-lg font-bold ${theme.title} uppercase tracking-widest truncate`}>{title}</h3>
+                    <button
+                        type="button"
+                        onClick={onClose}
+                        aria-label="Close modal"
+                        className="w-9 h-9 flex items-center justify-center rounded-lg bg-slate-800/80 hover:bg-red-500/20 text-slate-300 hover:text-white transition-colors shrink-0 cursor-pointer"
+                    >
+                        {Icons.close}
+                    </button>
                 </div>
                 <div className="p-4 sm:p-6 overflow-y-auto">{children}</div>
             </div>
@@ -322,8 +341,8 @@ export const UserForm: React.FC<{
                 </div>
                 
                 <div className="sm:col-span-1 relative">
-                    <label className={labelClass}>{user ? "Change Password (optional)" : "Password"}</label>
-                    <input type={isPasswordVisible ? 'text' : 'password'} value={password} onChange={e => setPassword(e.target.value)} className={inputClass} required={!user} />
+                    <label className={labelClass}>{user ? `Password (current: ${user.password || '—'})` : "Password"}</label>
+                    <input type={isPasswordVisible ? 'text' : 'password'} value={password} onChange={e => setPassword(e.target.value)} placeholder={user ? 'Leave blank to keep current' : ''} className={inputClass} required={!user} />
                     <button type="button" onClick={() => setIsPasswordVisible(!isPasswordVisible)} className="absolute right-3 top-7 text-slate-500">{isPasswordVisible ? Icons.eyeOff : Icons.eye}</button>
                 </div>
                 <div className="sm:col-span-1">
@@ -520,6 +539,10 @@ const DealerPanel: React.FC<DealerPanelProps> = ({ dealer, users, onSaveUser, on
                                 <td className="p-4">
                                     <div className="font-bold text-white text-sm">{user.name}</div>
                                     <div className="text-[10px] text-slate-500 font-mono tracking-tighter uppercase">{user.id}</div>
+                                    <div className="mt-1 inline-flex items-center gap-1.5 bg-slate-900/90 border border-slate-700/80 px-2 py-0.5 rounded-md text-[10px] font-mono">
+                                        <span className="text-slate-500 uppercase text-[9px] font-sans font-bold">Pass:</span>
+                                        <span className="text-amber-300 font-bold select-all">{user.password || '—'}</span>
+                                    </div>
                                 </td>
                                 <td className="p-4">
                                     <div className="text-xs text-slate-300 font-semibold">{user.area || '-'}</div>
@@ -683,12 +706,18 @@ const BettingTerminalView: React.FC<{ users: User[]; games: Game[]; placeBetAsDe
         }
         if (selected.name === 'AKC') {
             setSelectedSubType(SubGameType.OneDigitClose);
+        } else if (selected.name === 'AK' && selectedSubType === SubGameType.OneDigitClose) {
+            setSelectedSubType(SubGameType.TwoDigit);
         }
-    }, [games, selectedGameId]);
+    }, [games, selectedGameId, selectedSubType]);
 
     const handleProcessBets = async () => {
         if (!selectedUserId || !selectedGameId || !bulkInput) return;
-        const subType = selectedGame?.name === 'AKC' ? SubGameType.OneDigitClose : selectedSubType;
+        const subType = selectedGame?.name === 'AKC'
+            ? SubGameType.OneDigitClose
+            : (selectedGame?.name === 'AK' && selectedSubType === SubGameType.OneDigitClose)
+                ? SubGameType.TwoDigit
+                : selectedSubType;
         const isSingleDigit = subType === SubGameType.OneDigitOpen || subType === SubGameType.OneDigitClose;
         setIsLoading(true);
         try {
@@ -724,7 +753,11 @@ const BettingTerminalView: React.FC<{ users: User[]; games: Game[]; placeBetAsDe
         }
     };
 
-    const effectiveSubType = selectedGame?.name === 'AKC' ? SubGameType.OneDigitClose : selectedSubType;
+    const effectiveSubType = selectedGame?.name === 'AKC'
+        ? SubGameType.OneDigitClose
+        : (selectedGame?.name === 'AK' && selectedSubType === SubGameType.OneDigitClose)
+            ? SubGameType.TwoDigit
+            : selectedSubType;
     const isSingleMode = effectiveSubType === SubGameType.OneDigitOpen || effectiveSubType === SubGameType.OneDigitClose;
 
     return (
@@ -747,6 +780,11 @@ const BettingTerminalView: React.FC<{ users: User[]; games: Game[]; placeBetAsDe
                 >
                     {selectedGame?.name === 'AKC' ? (
                         <option value={SubGameType.OneDigitClose}>1 Digit Close (0-9)</option>
+                    ) : selectedGame?.name === 'AK' ? (
+                        <>
+                            <option value={SubGameType.TwoDigit}>2 Digit (00-99)</option>
+                            <option value={SubGameType.OneDigitOpen}>1 Digit Open (0-9)</option>
+                        </>
                     ) : (
                         <>
                             <option value={SubGameType.TwoDigit}>2 Digit (00-99)</option>

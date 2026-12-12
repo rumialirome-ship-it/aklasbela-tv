@@ -18,7 +18,7 @@ const Header: React.FC = () => {
     };
 
     return (
-        <header className="sticky top-0 z-50 glass-panel border-b border-white/5 h-20">
+        <header className="sticky top-0 z-50 glass-panel border-b border-white/5 h-16 sm:h-[72px]">
             <div className="max-w-7xl mx-auto px-4 sm:px-6 lg:px-8 flex justify-between items-center h-full">
                 <div className="flex items-center gap-5">
                     <div className="relative group">
@@ -209,7 +209,7 @@ const AppContent: React.FC = () => {
             ) : (
                 <>
                     <Header />
-                    <main className={`flex-grow pb-20 relative z-10 ${apiError ? 'pt-10' : ''}`}>
+                    <main className={`flex-grow pb-8 sm:pb-12 relative ${apiError ? 'pt-10' : ''}`}>
                         {role === Role.User && <UserPanel user={account as User} games={games} bets={bets} placeBet={placeBet} />}
                         {role === Role.Dealer && (
                             <DealerPanel 

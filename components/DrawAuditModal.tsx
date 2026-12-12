@@ -81,9 +81,12 @@ const DrawAuditModal: React.FC<DrawAuditModalProps> = ({ isOpen, onClose }) => {
     };
 
     return (
-        <div className="fixed inset-0 bg-black/95 backdrop-blur-md flex justify-center items-center z-[110] p-4 overflow-y-auto">
-            <div className="bg-slate-900 rounded-[2.5rem] shadow-2xl w-full max-w-5xl border border-white/10 flex flex-col my-auto max-h-[92vh]">
-                <div className="flex flex-col sm:flex-row justify-between items-start sm:items-center gap-4 p-6 sm:p-8 border-b border-white/5">
+        <div
+            onClick={(e) => { if (e.target === e.currentTarget) onClose(); }}
+            className="fixed inset-0 bg-black/90 backdrop-blur-md flex justify-center items-start sm:items-center z-[120] p-3 sm:p-4 overflow-y-auto"
+        >
+            <div className="bg-slate-900 rounded-[2rem] sm:rounded-[2.5rem] shadow-2xl w-full max-w-5xl border border-white/10 flex flex-col my-auto max-h-[92vh]">
+                <div className="flex flex-col sm:flex-row justify-between items-start sm:items-center gap-4 p-5 sm:p-7 border-b border-white/5">
                     <div>
                         <div className="flex items-center gap-3 mb-1">
                             <span className="px-2.5 py-0.5 rounded-full bg-emerald-500/10 border border-emerald-500/20 text-emerald-400 text-[9px] font-black uppercase tracking-widest">
@@ -119,7 +122,8 @@ const DrawAuditModal: React.FC<DrawAuditModalProps> = ({ isOpen, onClose }) => {
                         <button
                             type="button"
                             onClick={onClose}
-                            className="text-slate-500 hover:text-white p-2 transition-colors"
+                            aria-label="Close modal"
+                            className="w-10 h-10 flex items-center justify-center rounded-xl bg-white/5 hover:bg-red-500/20 text-slate-300 hover:text-white transition-colors shrink-0 cursor-pointer"
                         >
                             {Icons.close}
                         </button>

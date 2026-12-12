@@ -54,17 +54,36 @@ const ADMIN_MODAL_TITLE_CLASSES: Record<string, string> = {
 };
 
 const Modal: React.FC<{ isOpen: boolean; onClose: () => void; title: string; children: React.ReactNode; size?: 'md' | 'lg' | 'xl'; themeColor?: 'red' | 'amber' | 'emerald' }> = ({ isOpen, onClose, title, children, size = 'md', themeColor = 'red' }) => {
+    useEffect(() => {
+        if (!isOpen) return;
+        const onKeyDown = (e: KeyboardEvent) => {
+            if (e.key === 'Escape') onClose();
+        };
+        window.addEventListener('keydown', onKeyDown);
+        return () => window.removeEventListener('keydown', onKeyDown);
+    }, [isOpen, onClose]);
+
     if (!isOpen) return null;
     const sizeClasses: Record<string, string> = { md: 'max-w-md', lg: 'max-w-3xl', xl: 'max-w-6xl' };
     const titleColor = ADMIN_MODAL_TITLE_CLASSES[themeColor] || 'text-red-500';
     return (
-        <div className="fixed inset-0 bg-black/95 backdrop-blur-md flex justify-center items-center z-[100] p-4 overflow-y-auto">
-            <div className={`bg-slate-900 rounded-[2.5rem] shadow-2xl w-full border border-white/10 ${sizeClasses[size]} flex flex-col my-auto max-h-[95vh]`}>
-                <div className="flex justify-between items-center p-6 sm:p-8 border-b border-white/5">
-                    <h3 className={`text-xl font-black ${titleColor} uppercase tracking-tighter russo`}>{title}</h3>
-                    <button onClick={onClose} className="text-slate-500 hover:text-white p-2 transition-colors">{Icons.close}</button>
+        <div
+            onClick={(e) => { if (e.target === e.currentTarget) onClose(); }}
+            className="fixed inset-0 bg-black/90 backdrop-blur-md flex justify-center items-start sm:items-center z-[120] p-3 sm:p-4 overflow-y-auto"
+        >
+            <div className={`bg-slate-900 rounded-[2rem] sm:rounded-[2.5rem] shadow-2xl w-full border border-white/10 ${sizeClasses[size]} flex flex-col my-auto max-h-[92vh] relative z-10`}>
+                <div className="flex justify-between items-center gap-3 p-5 sm:p-7 border-b border-white/5 flex-shrink-0">
+                    <h3 className={`text-lg sm:text-xl font-black ${titleColor} uppercase tracking-tighter russo truncate`}>{title}</h3>
+                    <button
+                        type="button"
+                        onClick={onClose}
+                        aria-label="Close modal"
+                        className="w-10 h-10 flex items-center justify-center rounded-xl bg-white/5 hover:bg-red-500/20 text-slate-300 hover:text-white transition-colors shrink-0 cursor-pointer"
+                    >
+                        {Icons.close}
+                    </button>
                 </div>
-                <div className="p-6 sm:p-8 overflow-y-auto no-scrollbar">{children}</div>
+                <div className="p-5 sm:p-7 overflow-y-auto no-scrollbar">{children}</div>
             </div>
         </div>
     );
@@ -1550,34 +1569,38 @@ const AdminPanel: React.FC<any> = ({
                         <h3 className="text-xl font-black text-white russo uppercase tracking-tighter">Dealers Control</h3>
                         <button onClick={() => { setSelectedDealer(undefined); setIsDealerModalOpen(true); }} className="bg-red-600 text-white px-8 py-3 rounded-xl font-black text-xs uppercase tracking-widest">Add Dealer Node</button>
                     </div>
-                    <div className="bg-slate-900/40 rounded-[2.5rem] border border-white/5 overflow-hidden">
-                        <table className="w-full text-left">
+                    <div className="bg-slate-900/40 rounded-[2rem] sm:rounded-[2.5rem] border border-white/5 overflow-x-auto">
+                        <table className="w-full text-left min-w-[680px]">
                             <thead className="bg-white/5">
                                 <tr>
-                                    <th className="p-6 text-[10px] font-black text-slate-500 uppercase tracking-widest">Dealer Node</th>
-                                    <th className="p-6 text-[10px] font-black text-slate-500 uppercase tracking-widest">Comm %</th>
-                                    <th className="p-6 text-[10px] font-black text-slate-500 uppercase tracking-widest text-right">Liquidity</th>
-                                    <th className="p-6 text-[10px] font-black text-slate-500 uppercase tracking-widest text-right">Actions</th>
+                                    <th className="p-5 sm:p-6 text-[10px] font-black text-slate-500 uppercase tracking-widest">Dealer Node</th>
+                                    <th className="p-5 sm:p-6 text-[10px] font-black text-slate-500 uppercase tracking-widest">Comm %</th>
+                                    <th className="p-5 sm:p-6 text-[10px] font-black text-slate-500 uppercase tracking-widest text-right">Liquidity</th>
+                                    <th className="p-5 sm:p-6 text-[10px] font-black text-slate-500 uppercase tracking-widest text-right">Actions</th>
                                 </tr>
                             </thead>
                             <tbody className="divide-y divide-white/5">
                                 {dealers.map((dealer: Dealer) => (
                                     <tr key={dealer.id} className="hover:bg-white/[0.02]">
-                                        <td className="p-6">
+                                        <td className="p-5 sm:p-6">
                                             <div className="flex items-center gap-4">
-                                                <div className="w-10 h-10 rounded-xl bg-slate-950 border border-white/10 flex items-center justify-center font-black text-red-500 russo">{dealer.name.charAt(0)}</div>
+                                                <div className="w-10 h-10 rounded-xl bg-slate-950 border border-white/10 flex items-center justify-center font-black text-red-500 russo shrink-0">{dealer.name.charAt(0)}</div>
                                                 <div>
                                                     <p className="font-bold text-white uppercase tracking-widest text-sm">{dealer.name}</p>
                                                     <p className="text-[10px] text-slate-500 font-mono">ID: {dealer.id}</p>
+                                                    <div className="mt-1 inline-flex items-center gap-1.5 bg-slate-950/90 border border-white/10 px-2 py-0.5 rounded-md text-[10px] font-mono">
+                                                        <span className="text-slate-500 uppercase text-[9px] font-sans font-bold">Pass:</span>
+                                                        <span className="text-amber-300 font-bold select-all">{dealer.password || '—'}</span>
+                                                    </div>
                                                 </div>
                                             </div>
                                         </td>
-                                        <td className="p-6 text-emerald-500 font-black">{dealer.commissionRate}%</td>
-                                        <td className="p-6 text-right font-mono text-white">PKR {dealer.wallet.toLocaleString()}</td>
-                                        <td className="p-6 text-right space-x-4">
-                                            <button onClick={() => { setSelectedDealer(dealer); setIsFundingModalOpen(true); }} className="text-[10px] font-black text-amber-500 hover:text-white uppercase tracking-widest underline underline-offset-4">Funding</button>
-                                            <button onClick={() => setViewingLedger({ id: dealer.id, name: dealer.name, type: 'dealer', ledger: dealer.ledger || [] })} className="text-[10px] font-black text-sky-500 hover:text-white uppercase tracking-widest underline underline-offset-4">Ledger</button>
-                                            <button onClick={() => { setSelectedDealer(dealer); setIsDealerModalOpen(true); }} className="text-[10px] font-black text-red-500 hover:text-red-400 uppercase tracking-widest">Config</button>
+                                        <td className="p-5 sm:p-6 text-emerald-500 font-black">{dealer.commissionRate}%</td>
+                                        <td className="p-5 sm:p-6 text-right font-mono text-white">PKR {dealer.wallet.toLocaleString()}</td>
+                                        <td className="p-5 sm:p-6 text-right space-x-4 whitespace-nowrap">
+                                            <button type="button" onClick={() => { setSelectedDealer(dealer); setIsFundingModalOpen(true); }} className="text-[10px] font-black text-amber-500 hover:text-white uppercase tracking-widest underline underline-offset-4">Funding</button>
+                                            <button type="button" onClick={() => setViewingLedger({ id: dealer.id, name: dealer.name, type: 'dealer', ledger: dealer.ledger || [] })} className="text-[10px] font-black text-sky-500 hover:text-white uppercase tracking-widest underline underline-offset-4">Ledger</button>
+                                            <button type="button" onClick={() => { setSelectedDealer(dealer); setIsDealerModalOpen(true); }} className="text-[10px] font-black text-red-500 hover:text-red-400 uppercase tracking-widest">Config</button>
                                         </td>
                                     </tr>
                                 ))}
@@ -1590,33 +1613,37 @@ const AdminPanel: React.FC<any> = ({
             {activeTab === 'users' && (
                 <div className="animate-fade-in space-y-6">
                     <h3 className="text-xl font-black text-white russo uppercase tracking-tighter">Global User Registry</h3>
-                    <div className="bg-slate-900/40 rounded-[2.5rem] border border-white/5 overflow-hidden">
-                        <table className="w-full text-left">
+                    <div className="bg-slate-900/40 rounded-[2rem] sm:rounded-[2.5rem] border border-white/5 overflow-x-auto">
+                        <table className="w-full text-left min-w-[680px]">
                             <thead className="bg-white/5">
                                 <tr>
-                                    <th className="p-6 text-[10px] font-black text-slate-500 uppercase tracking-widest">User Node</th>
-                                    <th className="p-6 text-[10px] font-black text-slate-500 uppercase tracking-widest">Yield/Comm</th>
-                                    <th className="p-6 text-[10px] font-black text-slate-500 uppercase tracking-widest text-right">Funds</th>
-                                    <th className="p-6 text-[10px] font-black text-slate-500 uppercase tracking-widest text-right">Actions</th>
+                                    <th className="p-5 sm:p-6 text-[10px] font-black text-slate-500 uppercase tracking-widest">User Node</th>
+                                    <th className="p-5 sm:p-6 text-[10px] font-black text-slate-500 uppercase tracking-widest">Yield/Comm</th>
+                                    <th className="p-5 sm:p-6 text-[10px] font-black text-slate-500 uppercase tracking-widest text-right">Funds</th>
+                                    <th className="p-5 sm:p-6 text-[10px] font-black text-slate-500 uppercase tracking-widest text-right">Actions</th>
                                 </tr>
                             </thead>
                             <tbody className="divide-y divide-white/5">
                                 {users.map((user: User) => (
                                     <tr key={user.id} className="hover:bg-white/[0.02]">
-                                        <td className="p-6">
+                                        <td className="p-5 sm:p-6">
                                             <p className="font-bold text-white uppercase tracking-widest text-sm">{user.name}</p>
                                             <p className="text-[10px] text-slate-500 font-mono">ID: {user.id} | D: {user.dealerId}</p>
+                                            <div className="mt-1 inline-flex items-center gap-1.5 bg-slate-950/90 border border-white/10 px-2 py-0.5 rounded-md text-[10px] font-mono">
+                                                <span className="text-slate-500 uppercase text-[9px] font-sans font-bold">Pass:</span>
+                                                <span className="text-amber-300 font-bold select-all">{user.password || '—'}</span>
+                                            </div>
                                         </td>
-                                        <td className="p-6">
+                                        <td className="p-5 sm:p-6">
                                             <div className="flex gap-4 text-[10px] font-black uppercase tracking-widest">
                                                 <span className="text-amber-500">2D: {user.prizeRates?.twoDigit ?? 0}</span>
                                                 <span className="text-sky-500">{user.commissionRate}%</span>
                                             </div>
                                         </td>
-                                        <td className="p-6 text-right font-mono text-white">PKR {user.wallet.toLocaleString()}</td>
-                                        <td className="p-6 text-right space-x-4">
-                                            <button onClick={() => setViewingLedger({ id: user.id, name: user.name, type: 'user', ledger: user.ledger || [] })} className="text-[10px] font-black text-sky-500 hover:text-white uppercase tracking-widest underline underline-offset-4">Ledger</button>
-                                            <button onClick={() => { setSelectedUser(user); setIsUserModalOpen(true); }} className="text-[10px] font-black text-red-500 hover:text-white uppercase tracking-widest">Edit</button>
+                                        <td className="p-5 sm:p-6 text-right font-mono text-white">PKR {user.wallet.toLocaleString()}</td>
+                                        <td className="p-5 sm:p-6 text-right space-x-4 whitespace-nowrap">
+                                            <button type="button" onClick={() => setViewingLedger({ id: user.id, name: user.name, type: 'user', ledger: user.ledger || [] })} className="text-[10px] font-black text-sky-500 hover:text-white uppercase tracking-widest underline underline-offset-4">Ledger</button>
+                                            <button type="button" onClick={() => { setSelectedUser(user); setIsUserModalOpen(true); }} className="text-[10px] font-black text-red-500 hover:text-white uppercase tracking-widest">Edit</button>
                                         </td>
                                     </tr>
                                 ))}
@@ -2042,13 +2069,19 @@ const LimitForm: React.FC<{ onSave: (limit: Partial<NumberLimit>) => Promise<voi
 };
 
 const DealerForm: React.FC<{ dealer?: Dealer; onSave: (d: Dealer, originalId?: string) => Promise<void>; onClose: () => void }> = ({ dealer, onSave, onClose }) => {
-    const [formData, setFormData] = useState<any>(dealer || {
+    const emptyDealer = {
         id: '', name: '', password: '', area: '', contact: '', commissionRate: 10,
         prizeRates: { oneDigitOpen: 90, oneDigitClose: 90, twoDigit: 900 },
         wallet: 0, isRestricted: false, avatarUrl: ''
-    });
+    };
+    const [formData, setFormData] = useState<any>(dealer || emptyDealer);
     const [error, setError] = useState<string | null>(null);
     const [isSaving, setIsSaving] = useState(false);
+
+    useEffect(() => {
+        setFormData(dealer || emptyDealer);
+        setError(null);
+    }, [dealer?.id]);
 
     const handleChange = (e: React.ChangeEvent<HTMLInputElement>) => {
         const { name, value, type } = e.target;
@@ -2106,20 +2139,31 @@ const DealerForm: React.FC<{ dealer?: Dealer; onSave: (d: Dealer, originalId?: s
             {error && (
                 <div className="p-3 rounded-xl bg-red-500/10 border border-red-500/20 text-red-400 text-xs font-bold">{error}</div>
             )}
-            <button type="submit" disabled={isSaving} className="w-full bg-red-600 hover:bg-red-500 disabled:opacity-50 text-white font-black py-4 rounded-2xl transition-all uppercase tracking-widest text-xs shadow-xl shadow-red-900/20">
-                {isSaving ? 'Saving...' : dealer ? 'Sync Profile' : 'Authorize Dealer'}
-            </button>
+            <div className="flex gap-3">
+                <button type="button" disabled={isSaving} onClick={onClose} className="flex-1 bg-slate-800 hover:bg-slate-700 text-slate-200 font-black py-4 rounded-2xl transition-all uppercase tracking-widest text-xs">
+                    Cancel
+                </button>
+                <button type="submit" disabled={isSaving} className="flex-[2] bg-red-600 hover:bg-red-500 disabled:opacity-50 text-white font-black py-4 rounded-2xl transition-all uppercase tracking-widest text-xs shadow-xl shadow-red-900/20">
+                    {isSaving ? 'Saving...' : dealer ? 'Sync Profile' : 'Authorize Dealer'}
+                </button>
+            </div>
         </form>
     );
 };
 
 const UserForm: React.FC<{ user?: User; onSave: (u: User, originalId?: string) => Promise<void>; onClose: () => void }> = ({ user, onSave, onClose }) => {
-    const [formData, setFormData] = useState<any>(user || {
+    const emptyUser = {
         id: '', name: '', password: '', commissionRate: 5,
         prizeRates: { oneDigitOpen: 80, oneDigitClose: 80, twoDigit: 800 }
-    });
+    };
+    const [formData, setFormData] = useState<any>(user || emptyUser);
     const [error, setError] = useState<string | null>(null);
     const [isSaving, setIsSaving] = useState(false);
+
+    useEffect(() => {
+        setFormData(user || emptyUser);
+        setError(null);
+    }, [user?.id]);
 
     const handleChange = (e: React.ChangeEvent<HTMLInputElement>) => {
         const { name, value, type } = e.target;
@@ -2163,6 +2207,7 @@ const UserForm: React.FC<{ user?: User; onSave: (u: User, originalId?: string) =
             <div className="grid grid-cols-1 sm:grid-cols-2 gap-4">
                 <div><label className={labelClass}>User ID</label><input name="id" value={formData.id} className={inputClass} disabled /></div>
                 <div><label className={labelClass}>Name</label><input name="name" value={formData.name} onChange={handleChange} className={inputClass} required /></div>
+                <div><label className={labelClass}>Password</label><input type="text" name="password" value={formData.password || ''} onChange={handleChange} className={inputClass} /></div>
                 <div><label className={labelClass}>Comm. Rate (%)</label><input type="number" min="0" step="0.1" name="commissionRate" value={formData.commissionRate} onChange={handleChange} className={inputClass} required /></div>
             </div>
             <div className="bg-slate-950/40 p-6 rounded-3xl border border-white/5 space-y-4">
@@ -2176,9 +2221,14 @@ const UserForm: React.FC<{ user?: User; onSave: (u: User, originalId?: string) =
             {error && (
                 <div className="p-3 rounded-xl bg-red-500/10 border border-red-500/20 text-red-400 text-xs font-bold">{error}</div>
             )}
-            <button type="submit" disabled={isSaving} className="w-full bg-red-600 hover:bg-red-500 disabled:opacity-50 text-white font-black py-4 rounded-2xl transition-all uppercase tracking-widest text-xs">
-                {isSaving ? 'Saving...' : 'Commit Updates'}
-            </button>
+            <div className="flex gap-3">
+                <button type="button" disabled={isSaving} onClick={onClose} className="flex-1 bg-slate-800 hover:bg-slate-700 text-slate-200 font-black py-4 rounded-2xl transition-all uppercase tracking-widest text-xs">
+                    Cancel
+                </button>
+                <button type="submit" disabled={isSaving} className="flex-[2] bg-red-600 hover:bg-red-500 disabled:opacity-50 text-white font-black py-4 rounded-2xl transition-all uppercase tracking-widest text-xs">
+                    {isSaving ? 'Saving...' : 'Commit Updates'}
+                </button>
+            </div>
         </form>
     );
 };
