@@ -153,33 +153,113 @@ app.get('/api/draws/audits/:id/verify', (req, res) => {
     }
 });
 
-// --- PRIVATE DATA FEEDS ---
+// --- PRIVATE DATA FEEDS (CURRENT DAILY CYCLE ONLY) ---
 app.get('/api/admin/data', authMiddleware, (req, res) => {
     if (req.user.role !== 'ADMIN') return res.status(403).end();
+    database.ensureCurrentMarketCycle();
     res.json({
         account: database.findAccountById(req.user.id, 'admins'),
         dealers: database.getAllFromTable('dealers', true),
         users: database.getAllFromTable('users', true),
         bets: database.getAllFromTable('bets'),
-        limits: database.getAllNumberLimits()
+        limits: database.getAllNumberLimits(),
+        cycleWindow: database.getActiveCycleWindow()
     });
 });
 
 app.get('/api/dealer/data', authMiddleware, (req, res) => {
     if (req.user.role !== 'DEALER') return res.status(403).end();
+    database.ensureCurrentMarketCycle();
     res.json({
         account: database.findAccountById(req.user.id, 'dealers'),
         users: database.findUsersByDealerId(req.user.id),
-        bets: database.findBetsByDealerId(req.user.id)
+        bets: database.findBetsByDealerId(req.user.id),
+        cycleWindow: database.getActiveCycleWindow()
     });
 });
 
 app.get('/api/user/data', authMiddleware, (req, res) => {
     if (req.user.role !== 'USER') return res.status(403).end();
+    database.ensureCurrentMarketCycle();
     res.json({
         account: database.findAccountById(req.user.id, 'users'),
-        bets: database.findBetsByUserId(req.user.id)
+        bets: database.findBetsByUserId(req.user.id),
+        cycleWindow: database.getActiveCycleWindow()
     });
+});
+
+// --- ON-DEMAND HISTORICAL LEDGERS & BETS BY DATE ---
+app.get('/api/user/ledger', authMiddleware, (req, res) => {
+    if (req.user.role !== 'USER') return res.status(403).end();
+    try {
+        const entries = database.getAccountLedgerEntries(req.user.id, 'USER', req.query);
+        res.json({ entries, date: req.query.date || null });
+    } catch (e) { res.status(e.status || 400).json({ message: e.message }); }
+});
+
+app.get('/api/user/bets', authMiddleware, (req, res) => {
+    if (req.user.role !== 'USER') return res.status(403).end();
+    try {
+        const bets = database.findBetsByUserId(req.user.id, req.query);
+        res.json({ bets, date: req.query.date || null });
+    } catch (e) { res.status(e.status || 400).json({ message: e.message }); }
+});
+
+app.get('/api/dealer/ledger', authMiddleware, (req, res) => {
+    if (req.user.role !== 'DEALER') return res.status(403).end();
+    try {
+        const entries = database.getAccountLedgerEntries(req.user.id, 'DEALER', req.query);
+        res.json({ entries, date: req.query.date || null });
+    } catch (e) { res.status(e.status || 400).json({ message: e.message }); }
+});
+
+app.get('/api/dealer/users/:id/ledger', authMiddleware, (req, res) => {
+    if (req.user.role !== 'DEALER') return res.status(403).end();
+    try {
+        const user = database.findUserByDealer(req.params.id, req.user.id);
+        if (!user) return res.status(404).json({ message: 'Member account not found under your dealer node.' });
+        const entries = database.getAccountLedgerEntries(user.id, 'USER', req.query);
+        res.json({ entries, date: req.query.date || null, accountId: user.id });
+    } catch (e) { res.status(e.status || 400).json({ message: e.message }); }
+});
+
+app.get('/api/dealer/bets', authMiddleware, (req, res) => {
+    if (req.user.role !== 'DEALER') return res.status(403).end();
+    try {
+        const bets = database.findBetsByDealerId(req.user.id, req.query);
+        res.json({ bets, date: req.query.date || null });
+    } catch (e) { res.status(e.status || 400).json({ message: e.message }); }
+});
+
+app.get('/api/admin/ledger', authMiddleware, (req, res) => {
+    if (req.user.role !== 'ADMIN') return res.status(403).end();
+    try {
+        const entries = database.getAccountLedgerEntries(req.user.id, 'ADMIN', req.query);
+        res.json({ entries, date: req.query.date || null });
+    } catch (e) { res.status(e.status || 400).json({ message: e.message }); }
+});
+
+app.get('/api/admin/accounts/:type/:id/ledger', authMiddleware, (req, res) => {
+    if (req.user.role !== 'ADMIN') return res.status(403).end();
+    const rawType = String(req.params.type || '').toLowerCase();
+    if (rawType !== 'dealer' && rawType !== 'user' && rawType !== 'admin') {
+        return res.status(400).json({ message: 'Invalid account type.' });
+    }
+    try {
+        const table = rawType + 's';
+        const acc = database.findAccountById(req.params.id, table, { includeLedger: false });
+        if (!acc) return res.status(404).json({ message: 'Account not found.' });
+        const entries = database.getAccountLedgerEntries(acc.id, rawType.toUpperCase(), req.query);
+        res.json({ entries, date: req.query.date || null, accountId: acc.id, accountName: acc.name });
+    } catch (e) { res.status(e.status || 400).json({ message: e.message }); }
+});
+
+app.get('/api/admin/bets', authMiddleware, (req, res) => {
+    if (req.user.role !== 'ADMIN') return res.status(403).end();
+    try {
+        const bets = database.getBetsByDate(req.query);
+        res.json({ bets, date: req.query.date || null });
+    } catch (e) { res.status(e.status || 400).json({ message: e.message }); }
 });
 
 // --- ADMIN MANAGEMENT ---
@@ -250,8 +330,8 @@ app.post('/api/admin/withdraw/dealer', authMiddleware, (req, res) => {
 app.get('/api/admin/second-wallet/report', authMiddleware, (req, res) => {
     if (req.user.role !== 'ADMIN') return res.status(403).end();
     try {
-        res.json(database.getSecondWalletReport());
-    } catch (e) { res.status(500).json({ message: e.message }); }
+        res.json(database.getSecondWalletReport(req.query));
+    } catch (e) { res.status(e.status || 500).json({ message: e.message }); }
 });
 
 app.post('/api/admin/second-wallet/transfer', authMiddleware, (req, res) => {
@@ -274,12 +354,16 @@ app.post('/api/admin/secret-wallet/transfer', authMiddleware, (req, res) => {
 
 app.get('/api/admin/summary', authMiddleware, (req, res) => {
     if (req.user.role !== 'ADMIN') return res.status(403).end();
-    res.json(database.getFinancialSummary());
+    try {
+        res.json(database.getFinancialSummary(req.query));
+    } catch (e) { res.status(e.status || 400).json({ message: e.message }); }
 });
 
 app.get('/api/admin/number-summary', authMiddleware, (req, res) => {
     if (req.user.role !== 'ADMIN') return res.status(403).end();
-    res.json(database.getNumberStakeSummary(req.query));
+    try {
+        res.json(database.getNumberStakeSummary(req.query));
+    } catch (e) { res.status(e.status || 400).json({ message: e.message }); }
 });
 
 app.post('/api/admin/games/:id/close-market', authMiddleware, (req, res) => {

@@ -128,7 +128,7 @@ const DrawAuditModal: React.FC<DrawAuditModalProps> = ({ isOpen, onClose }) => {
 
                 <div className="p-6 sm:p-8 overflow-y-auto no-scrollbar space-y-4">
                     <div className="p-4 rounded-2xl bg-slate-950/70 border border-white/5 text-[11px] text-slate-400 leading-relaxed">
-                        After booking closes, every possible number is evaluated against all bets and predefined prize rates. Only numbers whose total payout fits within the <strong className="text-sky-400">90% Winner Pool</strong> and available <strong className="text-amber-400">Second Wallet</strong> balance (keeping <strong className="text-amber-400">10%</strong> platform commission intact) qualify. Among qualified numbers, the system selects uniformly via server CSPRNG from the tier maximizing eligible winning clients, or issues a <strong className="text-sky-400">No-Result 100% Refund</strong> if none fit. Every draw is sealed with a SHA-256 bets &amp; candidate-solvency digest.
+                        After booking closes, every possible number is evaluated against all bets and predefined prize rates. Numbers qualify if their total payout fits within today&apos;s <strong className="text-sky-400">90% Winner Pool</strong> plus any remaining unreserved <strong className="text-amber-400">Second Wallet</strong> carryover balance (while strictly protecting today&apos;s <strong className="text-amber-400">10%</strong> platform commission and other open games). Among qualified numbers, the system selects uniformly via server CSPRNG from the tier maximizing eligible winning clients, or issues a <strong className="text-sky-400">No-Result 100% Refund</strong> if none fit. Every draw is sealed with a SHA-256 bets &amp; candidate-solvency digest.
                     </div>
 
                     {error && (
@@ -232,7 +232,7 @@ const DrawAuditModal: React.FC<DrawAuditModalProps> = ({ isOpen, onClose }) => {
                                                     <p className="text-amber-300 font-bold">PKR {(audit.secondWalletBalance ?? 0).toLocaleString()}</p>
                                                 </div>
                                                 <div>
-                                                    <p className="text-[8px] text-slate-500 uppercase">90% Cap Pool</p>
+                                                    <p className="text-[8px] text-slate-500 uppercase">Available Pool (90% + Carryover)</p>
                                                     <p className="text-sky-300 font-bold">PKR {(audit.availablePayoutPool ?? 0).toLocaleString()}</p>
                                                 </div>
                                                 <div>

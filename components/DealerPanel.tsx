@@ -3,6 +3,7 @@ import React, { useState, useMemo, useEffect, useRef } from 'react';
 import { Dealer, User, PrizeRates, LedgerEntry, Bet, Game, SubGameType } from '../types';
 import { Icons } from '../constants';
 import { useCountdown } from '../hooks/useCountdown';
+import { useAuth } from '../hooks/useAuth';
 
 const formatTime12h = (time24: string) => {
     if (!time24) return '';
@@ -20,6 +21,17 @@ const toLocalDateString = (d: Date = new Date()) => {
 };
 
 const getTodayDateString = () => toLocalDateString(new Date());
+
+const buildDateQuery = (dateStr: string) => {
+    const [y, m, d] = dateStr.split('-').map(Number);
+    const start = new Date(y, m - 1, d, 0, 0, 0, 0);
+    const end = new Date(y, m - 1, d, 23, 59, 59, 999);
+    return new URLSearchParams({
+        date: dateStr,
+        startIso: start.toISOString(),
+        endIso: end.toISOString()
+    }).toString();
+};
 
 const MODAL_THEME_CLASSES: Record<string, { border: string; title: string }> = {
     emerald: { border: 'border-emerald-500/30', title: 'text-emerald-400' },
@@ -62,39 +74,121 @@ const Toast: React.FC<{ message: string; type: 'success' | 'error'; onClose: () 
     );
 };
 
-const LedgerTable: React.FC<{ entries: LedgerEntry[] }> = ({ entries }) => (
-    <div className="bg-slate-900/50 rounded-lg overflow-hidden border border-slate-700">
-        <div className="overflow-y-auto max-h-[60vh] mobile-scroll-x">
-            <table className="w-full text-left min-w-[600px]">
-                <thead className="bg-slate-800/50 sticky top-0 backdrop-blur-sm">
-                    <tr>
-                        <th className="p-3 text-xs font-semibold text-slate-400 uppercase tracking-wider">Date</th>
-                        <th className="p-3 text-xs font-semibold text-slate-400 uppercase tracking-wider">Description</th>
-                        <th className="p-3 text-xs font-semibold text-slate-400 uppercase tracking-wider text-right">Debit</th>
-                        <th className="p-3 text-xs font-semibold text-slate-400 uppercase tracking-wider text-right">Credit</th>
-                        <th className="p-3 text-xs font-semibold text-slate-400 uppercase tracking-wider text-right">Balance</th>
-                    </tr>
-                </thead>
-                <tbody className="divide-y divide-slate-800">
-                    {Array.isArray(entries) && [...entries].reverse().map(entry => (
-                        <tr key={entry.id} className="hover:bg-emerald-500/10 text-sm transition-colors">
-                            <td className="p-3 text-slate-400 whitespace-nowrap">{entry.timestamp?.toLocaleString() || 'N/A'}</td>
-                            <td className="p-3 text-white">{entry.description}</td>
-                            <td className="p-3 text-right text-red-400 font-mono">{entry.debit > 0 ? entry.debit.toFixed(2) : '-'}</td>
-                            <td className="p-3 text-right text-green-400 font-mono">{entry.credit > 0 ? entry.credit.toFixed(2) : '-'}</td>
-                            <td className="p-3 text-right font-semibold text-white font-mono">{entry.balance.toFixed(2)}</td>
-                        </tr>
-                    ))}
-                    {(!Array.isArray(entries) || entries.length === 0) && (
-                        <tr>
-                            <td colSpan={5} className="p-8 text-center text-slate-500">No records found.</td>
-                        </tr>
-                    )}
-                </tbody>
-            </table>
+const LedgerTable: React.FC<{
+    entries: LedgerEntry[];
+    fetchArchive?: (dateQuery: string) => Promise<LedgerEntry[]>;
+    resetKey?: string;
+}> = ({ entries, fetchArchive, resetKey }) => {
+    const [selectedDate, setSelectedDate] = useState('');
+    const [archiveEntries, setArchiveEntries] = useState<LedgerEntry[] | null>(null);
+    const [isLoadingArchive, setIsLoadingArchive] = useState(false);
+
+    useEffect(() => {
+        setSelectedDate('');
+        setArchiveEntries(null);
+        setIsLoadingArchive(false);
+    }, [resetKey]);
+
+    useEffect(() => {
+        let cancelled = false;
+        if (!selectedDate || !fetchArchive) {
+            setArchiveEntries(null);
+            setIsLoadingArchive(false);
+            return;
+        }
+        const load = async () => {
+            setIsLoadingArchive(true);
+            try {
+                const list = await fetchArchive(buildDateQuery(selectedDate));
+                if (!cancelled) setArchiveEntries(list);
+            } catch (e) {
+                if (!cancelled) setArchiveEntries([]);
+            } finally {
+                if (!cancelled) setIsLoadingArchive(false);
+            }
+        };
+        load();
+        return () => { cancelled = true; };
+    }, [selectedDate, fetchArchive]);
+
+    const displayedEntries = useMemo(() => {
+        const source = selectedDate ? (archiveEntries || []) : (Array.isArray(entries) ? entries : []);
+        return [...source].reverse();
+    }, [selectedDate, archiveEntries, entries]);
+
+    return (
+        <div className="space-y-3">
+            {fetchArchive && (
+                <div className="bg-slate-800/50 p-3 rounded-xl border border-slate-700 flex flex-wrap items-center justify-between gap-3">
+                    <span className={`px-3 py-1 rounded-full text-[10px] font-black uppercase tracking-widest border ${
+                        selectedDate
+                            ? 'bg-cyan-500/10 text-cyan-400 border-cyan-500/20'
+                            : 'bg-emerald-500/10 text-emerald-400 border-emerald-500/20'
+                    }`}>
+                        {selectedDate ? `Archive: ${selectedDate}` : 'Current Daily Cycle'}
+                    </span>
+                    <div className="flex flex-wrap items-center gap-2">
+                        <input
+                            type="date"
+                            max={getTodayDateString()}
+                            value={selectedDate}
+                            onChange={e => setSelectedDate(e.target.value)}
+                            className="bg-slate-900 text-white px-3 py-1.5 rounded-lg text-xs border border-slate-700 font-bold uppercase tracking-wider"
+                            aria-label="Filter ledger by date"
+                        />
+                        {selectedDate && (
+                            <button
+                                type="button"
+                                onClick={() => setSelectedDate('')}
+                                className="bg-slate-700 hover:bg-slate-600 text-white px-3 py-1.5 rounded-lg font-black text-[10px] uppercase tracking-widest transition-all"
+                            >
+                                Current Cycle
+                            </button>
+                        )}
+                    </div>
+                </div>
+            )}
+            <div className="bg-slate-900/50 rounded-lg overflow-hidden border border-slate-700">
+                <div className="overflow-y-auto max-h-[60vh] mobile-scroll-x">
+                    <table className="w-full text-left min-w-[600px]">
+                        <thead className="bg-slate-800/50 sticky top-0 backdrop-blur-sm">
+                            <tr>
+                                <th className="p-3 text-xs font-semibold text-slate-400 uppercase tracking-wider">Date</th>
+                                <th className="p-3 text-xs font-semibold text-slate-400 uppercase tracking-wider">Description</th>
+                                <th className="p-3 text-xs font-semibold text-slate-400 uppercase tracking-wider text-right">Debit</th>
+                                <th className="p-3 text-xs font-semibold text-slate-400 uppercase tracking-wider text-right">Credit</th>
+                                <th className="p-3 text-xs font-semibold text-slate-400 uppercase tracking-wider text-right">Balance</th>
+                            </tr>
+                        </thead>
+                        <tbody className="divide-y divide-slate-800">
+                            {isLoadingArchive ? (
+                                <tr>
+                                    <td colSpan={5} className="p-8 text-center text-cyan-400 font-bold text-xs uppercase tracking-widest animate-pulse">
+                                        Loading entries for {selectedDate}...
+                                    </td>
+                                </tr>
+                            ) : displayedEntries.length > 0 ? displayedEntries.map(entry => (
+                                <tr key={entry.id} className="hover:bg-emerald-500/10 text-sm transition-colors">
+                                    <td className="p-3 text-slate-400 whitespace-nowrap">{entry.timestamp ? new Date(entry.timestamp).toLocaleString() : 'N/A'}</td>
+                                    <td className="p-3 text-white">{entry.description}</td>
+                                    <td className="p-3 text-right text-red-400 font-mono">{entry.debit > 0 ? entry.debit.toFixed(2) : '-'}</td>
+                                    <td className="p-3 text-right text-green-400 font-mono">{entry.credit > 0 ? entry.credit.toFixed(2) : '-'}</td>
+                                    <td className="p-3 text-right font-semibold text-white font-mono">{entry.balance.toFixed(2)}</td>
+                                </tr>
+                            )) : (
+                                <tr>
+                                    <td colSpan={5} className="p-8 text-center text-slate-500">
+                                        {selectedDate ? `No ledger entries recorded on ${selectedDate}.` : 'No records in current daily cycle yet.'}
+                                    </td>
+                                </tr>
+                            )}
+                        </tbody>
+                    </table>
+                </div>
+            </div>
         </div>
-    </div>
-);
+    );
+};
 
 export const UserForm: React.FC<{ 
     user?: User; 
@@ -341,6 +435,7 @@ interface DealerPanelProps {
 }
 
 const DealerPanel: React.FC<DealerPanelProps> = ({ dealer, users, onSaveUser, onDeleteUser, topUpUserWallet, withdrawFromUserWallet, toggleAccountRestriction, bets, games, placeBetAsDealer, isLoaded = false }) => {
+  const { fetchWithAuth } = useAuth();
   const [activeTab, setActiveTab] = useState('users');
   const [isUserModalOpen, setIsUserModalOpen] = useState(false);
   const [selectedUser, setSelectedUser] = useState<User | undefined>(undefined);
@@ -474,8 +569,8 @@ const DealerPanel: React.FC<DealerPanelProps> = ({ dealer, users, onSaveUser, on
       )}
 
       {activeTab === 'terminal' && <div className="animate-fade-in"><BettingTerminalView users={safeUsers} games={games} placeBetAsDealer={placeBetAsDealer} showToast={showToast} /></div>}
-      {activeTab === 'wallet' && <div className="animate-fade-in"><WalletView dealer={safeDealer as Dealer} /></div>}
-      {activeTab === 'history' && <div className="animate-fade-in"><BetHistoryView bets={bets} games={games} users={safeUsers} /></div>}
+      {activeTab === 'wallet' && <div className="animate-fade-in"><WalletView dealer={safeDealer as Dealer} fetchWithAuth={fetchWithAuth} /></div>}
+      {activeTab === 'history' && <div className="animate-fade-in"><BetHistoryView bets={bets} games={games} users={safeUsers} fetchWithAuth={fetchWithAuth} /></div>}
 
       <Modal isOpen={isUserModalOpen} onClose={() => setIsUserModalOpen(false)} title={selectedUser ? "Update Profile" : "Onboard New User"} themeColor="emerald">
           <UserForm user={selectedUser} users={safeUsers} onSave={onSaveUser} onCancel={() => setIsUserModalOpen(false)} dealerPrizeRates={safeDealer.prizeRates as PrizeRates} dealerId={safeDealer.id} showToast={showToast} />
@@ -491,7 +586,15 @@ const DealerPanel: React.FC<DealerPanelProps> = ({ dealer, users, onSaveUser, on
 
       {viewingUserLedgerFor && (
         <Modal isOpen={!!viewingUserLedgerFor} onClose={() => setViewingUserLedgerFor(null)} title={`Ledger: ${viewingUserLedgerFor.name}`} size="xl" themeColor="cyan">
-            <LedgerTable entries={viewingUserLedgerFor.ledger} />
+            <LedgerTable
+                entries={viewingUserLedgerFor.ledger}
+                resetKey={viewingUserLedgerFor.id}
+                fetchArchive={async (q) => {
+                    const res = await fetchWithAuth(`/api/dealer/users/${encodeURIComponent(viewingUserLedgerFor.id)}/ledger?${q}`);
+                    const data = await res.json();
+                    return (data.entries || []).map((e: any) => ({ ...e, timestamp: new Date(e.timestamp) }));
+                }}
+            />
         </Modal>
       )}
 
@@ -529,7 +632,7 @@ const DealerPanel: React.FC<DealerPanelProps> = ({ dealer, users, onSaveUser, on
   );
 };
 
-const WalletView: React.FC<{ dealer: Dealer }> = ({ dealer }) => {
+const WalletView: React.FC<{ dealer: Dealer; fetchWithAuth: (url: string, options?: RequestInit) => Promise<Response> }> = ({ dealer, fetchWithAuth }) => {
     if (!dealer) return null;
     return (
         <div className="space-y-6">
@@ -539,11 +642,19 @@ const WalletView: React.FC<{ dealer: Dealer }> = ({ dealer }) => {
                     <p className="text-3xl font-black text-emerald-400 font-mono">PKR {dealer.wallet.toLocaleString(undefined, {minimumFractionDigits: 2})}</p>
                 </div>
                 <div className="bg-slate-800/50 p-6 rounded-2xl border border-slate-700 flex flex-col items-center justify-center text-center">
-                    <p className="text-slate-500 uppercase text-[10px] font-black tracking-widest mb-1">Log Count</p>
+                    <p className="text-slate-500 uppercase text-[10px] font-black tracking-widest mb-1">Current Cycle Entries</p>
                     <p className="text-3xl font-black text-white font-mono">{dealer.ledger?.length || 0}</p>
                 </div>
             </div>
-            <LedgerTable entries={dealer.ledger} />
+            <LedgerTable
+                entries={dealer.ledger}
+                resetKey={dealer.id}
+                fetchArchive={async (q) => {
+                    const res = await fetchWithAuth(`/api/dealer/ledger?${q}`);
+                    const data = await res.json();
+                    return (data.entries || []).map((e: any) => ({ ...e, timestamp: new Date(e.timestamp) }));
+                }}
+            />
         </div>
     );
 };
@@ -557,21 +668,28 @@ const OpenGameOption: React.FC<{ game: Game }> = ({ game }) => {
 const BettingTerminalView: React.FC<{ users: User[]; games: Game[]; placeBetAsDealer: (details: any) => Promise<void>; showToast: (msg: string, type: 'success' | 'error') => void }> = ({ users, games, placeBetAsDealer, showToast }) => {
     const [selectedUserId, setSelectedUserId] = useState('');
     const [selectedGameId, setSelectedGameId] = useState('');
+    const [selectedSubType, setSelectedSubType] = useState<SubGameType>(SubGameType.TwoDigit);
     const [bulkInput, setBulkInput] = useState('');
     const [isLoading, setIsLoading] = useState(false);
+
+    const selectedGame = useMemo(() => games.find(g => g.id === selectedGameId), [games, selectedGameId]);
 
     useEffect(() => {
         if (!selectedGameId) return;
         const selected = games.find(g => g.id === selectedGameId);
         if (!selected || selected.isMarketOpen === false) {
             setSelectedGameId('');
+            return;
+        }
+        if (selected.name === 'AKC') {
+            setSelectedSubType(SubGameType.OneDigitClose);
         }
     }, [games, selectedGameId]);
 
     const handleProcessBets = async () => {
         if (!selectedUserId || !selectedGameId || !bulkInput) return;
-        const selectedGame = games.find(g => g.id === selectedGameId);
-        const subType = selectedGame?.name === 'AKC' ? SubGameType.OneDigitClose : SubGameType.TwoDigit;
+        const subType = selectedGame?.name === 'AKC' ? SubGameType.OneDigitClose : selectedSubType;
+        const isSingleDigit = subType === SubGameType.OneDigitOpen || subType === SubGameType.OneDigitClose;
         setIsLoading(true);
         try {
             const lines = bulkInput.split('\n').filter(l => l.trim());
@@ -581,7 +699,7 @@ const BettingTerminalView: React.FC<{ users: User[]; games: Game[]; placeBetAsDe
                 const stakeMatch = line.match(/(?:rs|r)\s*(\d+\.?\d*)/i);
                 const stake = stakeMatch ? parseFloat(stakeMatch[1]) : 0;
                 if (!stakeMatch || !Number.isFinite(stake) || stake <= 0 || stakeMatch.index === undefined) {
-                    showToast(`Line ${i + 1} invalid: missing 'rs <amount>' (e.g. '${selectedGame?.name === 'AKC' ? '4, 7 rs100' : '14, 25 rs100'}').`, "error");
+                    showToast(`Line ${i + 1} invalid: missing 'rs <amount>' (e.g. '${isSingleDigit ? '4, 7 rs100' : '14, 25 rs100'}').`, "error");
                     return;
                 }
                 const numbersPart = line.substring(0, stakeMatch.index).trim();
@@ -593,7 +711,7 @@ const BettingTerminalView: React.FC<{ users: User[]; games: Game[]; placeBetAsDe
                 betGroups.push({ subGameType: subType, numbers, amountPerNumber: stake });
             }
             if (betGroups.length === 0) {
-                showToast(selectedGame?.name === 'AKC' ? "Invalid Format: use '4, 7 rs100'" : "Invalid Format: use '14, 25 rs100'", "error");
+                showToast(isSingleDigit ? "Invalid Format: use '4, 7 rs100'" : "Invalid Format: use '14, 25 rs100'", "error");
                 return;
             }
             await placeBetAsDealer({ userId: selectedUserId, gameId: selectedGameId, betGroups });
@@ -606,10 +724,13 @@ const BettingTerminalView: React.FC<{ users: User[]; games: Game[]; placeBetAsDe
         }
     };
 
+    const effectiveSubType = selectedGame?.name === 'AKC' ? SubGameType.OneDigitClose : selectedSubType;
+    const isSingleMode = effectiveSubType === SubGameType.OneDigitOpen || effectiveSubType === SubGameType.OneDigitClose;
+
     return (
         <div className="bg-slate-800/50 p-5 sm:p-6 rounded-2xl border border-slate-700 shadow-2xl">
             <h3 className="text-xl font-bold text-white mb-5 flex items-center gap-2">Bulk Entry Terminal {Icons.clipboardList}</h3>
-            <div className="grid grid-cols-1 sm:grid-cols-2 gap-4 mb-4">
+            <div className="grid grid-cols-1 sm:grid-cols-3 gap-4 mb-4">
                 <select value={selectedUserId} onChange={e => setSelectedUserId(e.target.value)} className="bg-slate-900 text-white p-3 rounded-xl border border-slate-700 text-xs font-bold uppercase tracking-wider">
                     <option value="">-- Choose Account --</option>
                     {Array.isArray(users) && users.filter(u => !u.isRestricted).map(u => <option key={u.id} value={u.id}>{u.name} ({u.id})</option>)}
@@ -618,8 +739,24 @@ const BettingTerminalView: React.FC<{ users: User[]; games: Game[]; placeBetAsDe
                     <option value="">-- Choose Market --</option>
                     {Array.isArray(games) && games.map(g => <OpenGameOption key={g.id} game={g} />)}
                 </select>
+                <select
+                    value={effectiveSubType}
+                    onChange={e => setSelectedSubType(e.target.value as SubGameType)}
+                    disabled={selectedGame?.name === 'AKC'}
+                    className="bg-slate-900 text-white p-3 rounded-xl border border-slate-700 text-xs font-bold uppercase tracking-wider disabled:opacity-60"
+                >
+                    {selectedGame?.name === 'AKC' ? (
+                        <option value={SubGameType.OneDigitClose}>1 Digit Close (0-9)</option>
+                    ) : (
+                        <>
+                            <option value={SubGameType.TwoDigit}>2 Digit (00-99)</option>
+                            <option value={SubGameType.OneDigitOpen}>1 Digit Open (0-9)</option>
+                            <option value={SubGameType.OneDigitClose}>1 Digit Close (0-9)</option>
+                        </>
+                    )}
+                </select>
             </div>
-            <textarea rows={8} value={bulkInput} onChange={e => setBulkInput(e.target.value)} placeholder="Entry Format Example:&#10;14, 25, 33 rs50&#10;88, 91 rs100" className="w-full bg-slate-900 text-white p-4 rounded-xl border border-slate-700 font-mono text-xs focus:ring-1 focus:ring-emerald-500" />
+            <textarea rows={8} value={bulkInput} onChange={e => setBulkInput(e.target.value)} placeholder={isSingleMode ? "Entry Format Example (1 Digit):&#10;4, 7 rs50&#10;1, 9 rs100" : "Entry Format Example (2 Digit):&#10;14, 25, 33 rs50&#10;88, 91 rs100"} className="w-full bg-slate-900 text-white p-4 rounded-xl border border-slate-700 font-mono text-xs focus:ring-1 focus:ring-emerald-500" />
             <div className="flex justify-end mt-4">
                 <button onClick={handleProcessBets} disabled={!selectedUserId || !selectedGameId || !bulkInput || isLoading} className="w-full sm:w-auto bg-emerald-600 hover:bg-emerald-500 text-white font-black py-3 px-10 rounded-xl disabled:opacity-50 transition-all uppercase tracking-widest text-xs shadow-lg shadow-emerald-900/40">
                     {isLoading ? 'PROCESSING...' : 'CONFIRM BULK ENTRIES'}
@@ -673,16 +810,40 @@ const UserTransactionForm: React.FC<{ users: User[]; onTransaction: (userId: str
     );
 };
 
-const BetHistoryView: React.FC<{ bets: Bet[], games: Game[], users: User[] }> = ({ bets, games, users }) => {
-    const [startDate, setStartDate] = useState(getTodayDateString());
-    const [endDate, setEndDate] = useState(getTodayDateString());
+const BetHistoryView: React.FC<{ bets: Bet[], games: Game[], users: User[], fetchWithAuth: (url: string, options?: RequestInit) => Promise<Response> }> = ({ bets, games, users, fetchWithAuth }) => {
+    const [selectedDate, setSelectedDate] = useState('');
+    const [archiveBets, setArchiveBets] = useState<Bet[] | null>(null);
+    const [isLoadingArchive, setIsLoadingArchive] = useState(false);
     const [searchTerm, setSearchTerm] = useState('');
+
+    useEffect(() => {
+        let cancelled = false;
+        if (!selectedDate) {
+            setArchiveBets(null);
+            setIsLoadingArchive(false);
+            return;
+        }
+        const load = async () => {
+            setIsLoadingArchive(true);
+            try {
+                const res = await fetchWithAuth(`/api/dealer/bets?${buildDateQuery(selectedDate)}`);
+                const data = await res.json();
+                if (!cancelled) {
+                    setArchiveBets((data.bets || []).map((b: any) => ({ ...b, timestamp: new Date(b.timestamp) })));
+                }
+            } catch (e) {
+                if (!cancelled) setArchiveBets([]);
+            } finally {
+                if (!cancelled) setIsLoadingArchive(false);
+            }
+        };
+        load();
+        return () => { cancelled = true; };
+    }, [selectedDate, fetchWithAuth]);
+
     const filteredBets = useMemo(() => {
-        if (!Array.isArray(bets)) return [];
-        return bets.filter(bet => {
-            const dateStr = toLocalDateString(new Date(bet.timestamp));
-            if (startDate && dateStr < startDate) return false;
-            if (endDate && dateStr > endDate) return false;
+        const source = selectedDate ? (archiveBets || []) : (Array.isArray(bets) ? bets : []);
+        return source.filter(bet => {
             if (searchTerm.trim()) {
                 const user = users.find(u => u.id === bet.userId);
                 const game = games.find(g => g.id === bet.gameId);
@@ -690,20 +851,52 @@ const BetHistoryView: React.FC<{ bets: Bet[], games: Game[], users: User[] }> = 
             }
             return true;
         }).sort((a, b) => new Date(b.timestamp).getTime() - new Date(a.timestamp).getTime());
-    }, [bets, games, users, startDate, endDate, searchTerm]);
+    }, [bets, archiveBets, selectedDate, games, users, searchTerm]);
+
     return (
         <div className="space-y-4">
-            <div className="bg-slate-800/50 p-4 rounded-2xl border border-slate-700 grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-4 gap-3">
-                <input type="date" value={startDate} onChange={e => setStartDate(e.target.value)} className="bg-slate-900 text-white p-2 rounded-xl text-[10px] border border-slate-700 font-bold uppercase tracking-widest" />
-                <input type="date" value={endDate} onChange={e => setEndDate(e.target.value)} className="bg-slate-900 text-white p-2 rounded-xl text-[10px] border border-slate-700 font-bold uppercase tracking-widest" />
-                <input type="text" value={searchTerm} onChange={e => setSearchTerm(e.target.value)} placeholder="Filter History..." className="bg-slate-900 text-white p-2 rounded-xl text-[10px] border border-slate-700 font-bold uppercase tracking-widest" />
-                <button onClick={() => {setStartDate(''); setEndDate(''); setSearchTerm('');}} className="bg-slate-700 text-white p-2 rounded-xl font-black text-[10px] uppercase tracking-widest hover:bg-slate-600 transition-all">Clear Filters</button>
+            <div className="bg-slate-800/50 p-4 rounded-2xl border border-slate-700 flex flex-col lg:flex-row lg:items-center justify-between gap-3">
+                <span className={`px-3 py-1 rounded-full text-[10px] font-black uppercase tracking-widest border self-start lg:self-auto ${
+                    selectedDate
+                        ? 'bg-cyan-500/10 text-cyan-400 border-cyan-500/20'
+                        : 'bg-emerald-500/10 text-emerald-400 border-emerald-500/20'
+                }`}>
+                    {selectedDate ? `Archive: ${selectedDate}` : 'Current Daily Cycle'}
+                </span>
+                <div className="grid grid-cols-1 sm:grid-cols-3 gap-3 flex-grow lg:max-w-2xl">
+                    <input type="date" max={getTodayDateString()} value={selectedDate} onChange={e => setSelectedDate(e.target.value)} className="bg-slate-900 text-white p-2 rounded-xl text-[10px] border border-slate-700 font-bold uppercase tracking-widest" aria-label="Filter history by date" />
+                    <input type="text" value={searchTerm} onChange={e => setSearchTerm(e.target.value)} placeholder="Filter History..." className="bg-slate-900 text-white p-2 rounded-xl text-[10px] border border-slate-700 font-bold uppercase tracking-widest" />
+                    <button onClick={() => {setSelectedDate(''); setSearchTerm('');}} className="bg-slate-700 text-white p-2 rounded-xl font-black text-[10px] uppercase tracking-widest hover:bg-slate-600 transition-all">Current Cycle</button>
+                </div>
             </div>
-            <div className="bg-slate-800/40 rounded-2xl overflow-hidden border border-slate-700 shadow-2xl"><table className="w-full text-left min-w-[700px]"><thead className="bg-slate-800/80 border-b border-slate-700"><tr><th className="p-4 text-[10px] text-slate-500 font-black uppercase tracking-widest">Time</th><th className="p-4 text-[10px] text-slate-500 font-black uppercase tracking-widest">Player</th><th className="p-4 text-[10px] text-slate-500 font-black uppercase tracking-widest">Game</th><th className="p-4 text-[10px] text-slate-500 font-black uppercase tracking-widest">Details</th><th className="p-4 text-[10px] text-slate-500 font-black uppercase tracking-widest text-right">Stake</th></tr></thead><tbody className="divide-y divide-slate-800">
-                {filteredBets.map(bet => (
-                    <tr key={bet.id} className="hover:bg-slate-700/20"><td className="p-4 text-[10px] text-slate-400 whitespace-nowrap font-mono">{new Date(bet.timestamp).toLocaleString()}</td><td className="p-4 text-xs font-bold text-white">{users.find(u => u.id === bet.userId)?.name || 'Unknown'}</td><td className="p-4 text-xs font-bold text-sky-400">{games.find(g => g.id === bet.gameId)?.name || 'Game'}</td><td className="p-4"><div className="text-[10px] font-black text-slate-300 uppercase tracking-tighter">{bet.subGameType}</div><div className="text-[10px] text-slate-500 font-mono">{bet.numbers.join(',')}</div></td><td className="p-4 text-right font-mono text-white text-xs font-bold">{bet.totalAmount.toLocaleString(undefined, {minimumFractionDigits: 2})}</td></tr>
-                ))}
-            </tbody></table></div>
+            <div className="bg-slate-800/40 rounded-2xl overflow-hidden border border-slate-700 shadow-2xl overflow-x-auto">
+                <table className="w-full text-left min-w-[700px]">
+                    <thead className="bg-slate-800/80 border-b border-slate-700">
+                        <tr>
+                            <th className="p-4 text-[10px] text-slate-500 font-black uppercase tracking-widest">Time</th>
+                            <th className="p-4 text-[10px] text-slate-500 font-black uppercase tracking-widest">Player</th>
+                            <th className="p-4 text-[10px] text-slate-500 font-black uppercase tracking-widest">Game</th>
+                            <th className="p-4 text-[10px] text-slate-500 font-black uppercase tracking-widest">Details</th>
+                            <th className="p-4 text-[10px] text-slate-500 font-black uppercase tracking-widest text-right">Stake</th>
+                        </tr>
+                    </thead>
+                    <tbody className="divide-y divide-slate-800">
+                        {isLoadingArchive ? (
+                            <tr><td colSpan={5} className="p-10 text-center text-cyan-400 font-bold text-xs uppercase tracking-widest animate-pulse">Loading bets for {selectedDate}...</td></tr>
+                        ) : filteredBets.length === 0 ? (
+                            <tr><td colSpan={5} className="p-10 text-center text-slate-500 text-xs font-bold uppercase tracking-widest">{selectedDate ? `No bets recorded on ${selectedDate}` : 'No bets in current daily cycle yet'}</td></tr>
+                        ) : filteredBets.map(bet => (
+                            <tr key={bet.id} className="hover:bg-slate-700/20">
+                                <td className="p-4 text-[10px] text-slate-400 whitespace-nowrap font-mono">{new Date(bet.timestamp).toLocaleString()}</td>
+                                <td className="p-4 text-xs font-bold text-white">{users.find(u => u.id === bet.userId)?.name || 'Unknown'}</td>
+                                <td className="p-4 text-xs font-bold text-sky-400">{games.find(g => g.id === bet.gameId)?.name || 'Game'}</td>
+                                <td className="p-4"><div className="text-[10px] font-black text-slate-300 uppercase tracking-tighter">{bet.subGameType}</div><div className="text-[10px] text-slate-500 font-mono">{bet.numbers.join(',')}</div></td>
+                                <td className="p-4 text-right font-mono text-white text-xs font-bold">{bet.totalAmount.toLocaleString(undefined, {minimumFractionDigits: 2})}</td>
+                            </tr>
+                        ))}
+                    </tbody>
+                </table>
+            </div>
         </div>
     );
 };

@@ -56,6 +56,7 @@ const GameDisplayCard: React.FC<{ game: Game; onClick: () => void }> = ({ game, 
                             <div className="text-4xl md:text-5xl font-mono font-black text-amber-400">
                                 {game.winningNumber}
                             </div>
+                            <div className="text-[8px] font-mono text-purple-300/80 uppercase mt-1">Awaiting AKC Close</div>
                         </>
                     ) : isMarketClosedForDisplay ? (
                         <>

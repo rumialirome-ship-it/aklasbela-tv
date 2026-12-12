@@ -59,6 +59,7 @@ export interface GameSettlement {
   winnerPoolAmount: number;
   totalPaidOut: number;
   unclaimedRetained: number;
+  carryoverUsed?: number;
   refundedAmount?: number;
   winnersCount: number;
   status: string;
@@ -134,14 +135,27 @@ export interface SecondWalletReport {
   mainWalletBalance: number;
   reservedUnsettledPool: number;
   transferableBalance: number;
+  carryoverPool?: number;
+  filterDate?: string | null;
+  cycleKey?: string | null;
   totals: {
     totalCollected: number;
     totalCommission: number;
     totalPaidOut: number;
     totalUnclaimedRetained: number;
+    totalCarryoverUsed?: number;
     totalRefunded?: number;
     settledGamesCount: number;
     payoutRecordsCount: number;
+  };
+  allTimeTotals?: {
+    totalCollected: number;
+    totalCommission: number;
+    totalPaidOut: number;
+    totalUnclaimedRetained: number;
+    totalCarryoverUsed?: number;
+    totalRefunded?: number;
+    settledGamesCount: number;
   };
   activeGameCollections: ActiveGameCollectionRow[];
   settlements: GameSettlement[];
@@ -188,6 +202,7 @@ export interface Admin {
   secretWallet?: number;
   reservedUnsettledPool?: number;
   transferableSecondWallet?: number;
+  totalCollectionToday?: number;
   prizeRates: PrizeRates;
   avatarUrl?: string;
   ledger: LedgerEntry[];
@@ -227,9 +242,13 @@ export interface Bet {
   numbers: string[];
   amountPerNumber: number;
   totalAmount: number;
+  dealerCommission?: number;
+  userCommission?: number;
   timestamp: Date;
   payout?: number;
   isRefunded?: boolean;
+  settlementStatus?: string;
+  settlementWinningNumber?: string | null;
 }
 
 export interface NumberLimit {

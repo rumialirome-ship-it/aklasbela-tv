@@ -36,12 +36,60 @@ function getGameCycle(drawTime) {
     return { nowPKT, cycleStartPKT, drawClosePKT };
 }
 
-function getCycleKey(drawTime) {
-    const { cycleStartPKT } = getGameCycle(drawTime || '18:00');
+function getActiveCycleWindow() {
+    const { nowPKT, cycleStartPKT } = getGameCycle('18:00');
     const y = cycleStartPKT.getUTCFullYear();
     const m = String(cycleStartPKT.getUTCMonth() + 1).padStart(2, '0');
     const d = String(cycleStartPKT.getUTCDate()).padStart(2, '0');
-    return `${y}-${m}-${d}`;
+    const activeCycleKey = `${y}-${m}-${d}`;
+    const cycleStartUTC = new Date(cycleStartPKT.getTime() - PKT_OFFSET_MS);
+    const cycleEndUTC = new Date(cycleStartUTC.getTime() + 24 * 60 * 60 * 1000);
+    return {
+        nowPKT,
+        activeCycleKey,
+        cycleStartPKT,
+        cycleStartISO: cycleStartUTC.toISOString(),
+        cycleEndISO: cycleEndUTC.toISOString()
+    };
+}
+
+function getCycleKey(_drawTime) {
+    return getActiveCycleWindow().activeCycleKey;
+}
+
+function resolveDateFilter(filter = {}) {
+    const rawDate = typeof filter?.date === 'string' ? filter.date.trim() : '';
+    const rawStart = typeof filter?.startIso === 'string' ? filter.startIso.trim() : '';
+    const rawEnd = typeof filter?.endIso === 'string' ? filter.endIso.trim() : '';
+
+    if (rawDate) {
+        if (!/^\d{4}-\d{2}-\d{2}$/.test(rawDate)) {
+            throw { status: 400, message: 'Date must be in YYYY-MM-DD format.' };
+        }
+        if (rawStart && rawEnd) {
+            const s = new Date(rawStart);
+            const e = new Date(rawEnd);
+            if (!Number.isNaN(s.getTime()) && !Number.isNaN(e.getTime()) && e >= s && (e.getTime() - s.getTime()) <= 48 * 60 * 60 * 1000) {
+                return { isArchiveQuery: true, date: rawDate, startIso: s.toISOString(), endIso: e.toISOString() };
+            }
+        }
+        const [year, month, day] = rawDate.split('-').map(Number);
+        const startUTC = new Date(Date.UTC(year, month - 1, day, 0, 0, 0, 0) - PKT_OFFSET_MS);
+        const endUTC = new Date(Date.UTC(year, month - 1, day, 23, 59, 59, 999) - PKT_OFFSET_MS);
+        return { isArchiveQuery: true, date: rawDate, startIso: startUTC.toISOString(), endIso: endUTC.toISOString() };
+    }
+
+    if (rawStart && rawEnd) {
+        const s = new Date(rawStart);
+        const e = new Date(rawEnd);
+        if (Number.isNaN(s.getTime()) || Number.isNaN(e.getTime()) || e < s || (e.getTime() - s.getTime()) > 48 * 60 * 60 * 1000) {
+            throw { status: 400, message: 'Invalid date range.' };
+        }
+        return { isArchiveQuery: true, date: null, startIso: s.toISOString(), endIso: e.toISOString() };
+    }
+
+    const win = getActiveCycleWindow();
+    return { isArchiveQuery: false, date: null, startIso: win.cycleStartISO, endIso: null, cycleKey: win.activeCycleKey };
 }
 
 function isGameOpen(drawTime) {
@@ -170,6 +218,7 @@ const connect = () => {
 
         // Additive schema upgrades for solvency evaluation & refund policy
         try { db.prepare("ALTER TABLE game_settlements ADD COLUMN refundedAmount REAL NOT NULL DEFAULT 0").run(); } catch (e) {}
+        try { db.prepare("ALTER TABLE game_settlements ADD COLUMN carryoverUsed REAL NOT NULL DEFAULT 0").run(); } catch (e) {}
         try { db.prepare("ALTER TABLE draw_audits ADD COLUMN secondWalletBalance REAL DEFAULT 0").run(); } catch (e) {}
         try { db.prepare("ALTER TABLE draw_audits ADD COLUMN availablePayoutPool REAL DEFAULT 0").run(); } catch (e) {}
         try { db.prepare("ALTER TABLE draw_audits ADD COLUMN solventCandidatesCount INTEGER DEFAULT 0").run(); } catch (e) {}
@@ -179,6 +228,18 @@ const connect = () => {
         try { db.prepare("ALTER TABLE draw_audits ADD COLUMN candidateDigest TEXT").run(); } catch (e) {}
         try { db.prepare("ALTER TABLE draw_audits ADD COLUMN selectedRequiredPayout REAL DEFAULT 0").run(); } catch (e) {}
         try { db.prepare("ALTER TABLE draw_audits ADD COLUMN policyOutcome TEXT DEFAULT 'SETTLED'").run(); } catch (e) {}
+
+        try { db.prepare("ALTER TABLE bets ADD COLUMN cycleKey TEXT").run(); } catch (e) {}
+        try { db.prepare("ALTER TABLE bets ADD COLUMN dealerCommission REAL NOT NULL DEFAULT 0").run(); } catch (e) {}
+        try { db.prepare("ALTER TABLE bets ADD COLUMN userCommission REAL NOT NULL DEFAULT 0").run(); } catch (e) {}
+        try { db.prepare("CREATE INDEX IF NOT EXISTS idx_ledgers_account_ts ON ledgers(accountId, accountType, timestamp)").run(); } catch (e) {}
+        try { db.prepare("CREATE INDEX IF NOT EXISTS idx_bets_cycleKey ON bets(cycleKey)").run(); } catch (e) {}
+        try { db.prepare("CREATE INDEX IF NOT EXISTS idx_bets_timestamp ON bets(timestamp)").run(); } catch (e) {}
+        try {
+            const metaRow = db.prepare("SELECT value FROM system_meta WHERE key = 'current_cycle_key'").get();
+            const fallbackCycleKey = metaRow?.value || getActiveCycleWindow().activeCycleKey;
+            db.prepare("UPDATE bets SET cycleKey = ? WHERE cycleKey IS NULL").run(fallbackCycleKey);
+        } catch (e) {}
 
         console.log('[DB] Database connected.');
         return true;
@@ -201,40 +262,64 @@ const isSchemaValid = () => {
 
 const getReservedUnsettledPool = (excludeGameId = null) => {
     if (!db) return 0;
+    const { activeCycleKey } = getActiveCycleWindow();
     const row = excludeGameId
         ? db.prepare(`
             SELECT COALESCE(SUM(b.totalAmount), 0) as reserved
             FROM bets b
             JOIN games g ON g.id = b.gameId
-            WHERE COALESCE(g.payoutsApproved, 0) = 0 AND g.id != ?
-        `).get(excludeGameId)
+            WHERE COALESCE(g.payoutsApproved, 0) = 0 AND b.cycleKey = ? AND g.id != ?
+        `).get(activeCycleKey, excludeGameId)
         : db.prepare(`
             SELECT COALESCE(SUM(b.totalAmount), 0) as reserved
             FROM bets b
             JOIN games g ON g.id = b.gameId
-            WHERE COALESCE(g.payoutsApproved, 0) = 0
-        `).get();
+            WHERE COALESCE(g.payoutsApproved, 0) = 0 AND b.cycleKey = ?
+        `).get(activeCycleKey);
     return Math.round((Number(row?.reserved) || 0) * 100) / 100;
 };
 
-const findAccountById = (id, table) => {
+const getAccountLedgerEntries = (id, accountType, filter = {}) => {
+    if (!db) return [];
+    const expectedType = String(accountType || '').toUpperCase();
+    const range = resolveDateFilter(filter);
+    if (range.endIso) {
+        return db.prepare(
+            'SELECT * FROM ledgers WHERE LOWER(accountId) = LOWER(?) AND UPPER(accountType) = ? AND timestamp >= ? AND timestamp <= ? ORDER BY timestamp ASC'
+        ).all(id, expectedType, range.startIso, range.endIso);
+    }
+    return db.prepare(
+        'SELECT * FROM ledgers WHERE LOWER(accountId) = LOWER(?) AND UPPER(accountType) = ? AND timestamp >= ? ORDER BY timestamp ASC'
+    ).all(id, expectedType, range.startIso);
+};
+
+const findAccountById = (id, table, options = {}) => {
     if (!db) return null;
     try {
         const stmt = db.prepare(`SELECT * FROM ${table} WHERE LOWER(id) = LOWER(?)`);
         const account = stmt.get(id);
         if (!account) return null;
 
+        const { activeCycleKey, cycleStartISO } = getActiveCycleWindow();
+        const includeLedger = options.includeLedger !== false;
+
         if (table !== 'games') {
             const expectedType = table.slice(0, -1).toUpperCase();
-            account.ledger = db.prepare('SELECT * FROM ledgers WHERE LOWER(accountId) = LOWER(?) AND UPPER(accountType) = ? ORDER BY timestamp ASC').all(id, expectedType);
+            account.ledger = includeLedger
+                ? db.prepare('SELECT * FROM ledgers WHERE LOWER(accountId) = LOWER(?) AND UPPER(accountType) = ? AND timestamp >= ? ORDER BY timestamp ASC').all(id, expectedType, cycleStartISO)
+                : [];
             if (table === 'admins') {
                 const swBalance = Number(account.secondWallet ?? account.secretWallet) || 0;
                 const reserved = getReservedUnsettledPool();
+                const collectionRow = db.prepare('SELECT COALESCE(SUM(totalAmount), 0) as totalCollection FROM bets WHERE cycleKey = ?').get(activeCycleKey);
                 account.secondWallet = swBalance;
                 account.secretWallet = swBalance;
                 account.reservedUnsettledPool = reserved;
                 account.transferableSecondWallet = Math.max(0, Math.round((swBalance - reserved) * 100) / 100);
-                account.secretLedger = db.prepare("SELECT * FROM second_wallet_transactions WHERE LOWER(adminId) = LOWER(?) ORDER BY timestamp ASC").all(id);
+                account.totalCollectionToday = Math.round((Number(collectionRow?.totalCollection) || 0) * 100) / 100;
+                account.secretLedger = includeLedger
+                    ? db.prepare("SELECT * FROM second_wallet_transactions WHERE LOWER(adminId) = LOWER(?) AND timestamp >= ? ORDER BY timestamp ASC").all(id, cycleStartISO)
+                    : [];
             }
         } else {
             account.isManuallyClosed = !!account.isManuallyClosed;
@@ -242,7 +327,7 @@ const findAccountById = (id, table) => {
             account.drawStatus = account.drawStatus || (account.payoutsApproved ? 'SETTLED' : 'PENDING');
             account.isMarketOpen = isGameEffectiveOpen(account);
             account.isVisible = account.isVisible !== 0;
-            const poolRow = db.prepare('SELECT COALESCE(SUM(totalAmount), 0) as totalPool FROM bets WHERE gameId = ?').get(account.id);
+            const poolRow = db.prepare('SELECT COALESCE(SUM(totalAmount), 0) as totalPool FROM bets WHERE gameId = ? AND cycleKey = ?').get(account.id, activeCycleKey);
             account.totalPool = Math.round((poolRow ? poolRow.totalPool : 0) * 100) / 100;
             account.commissionPool = Math.round(account.totalPool * 0.10 * 100) / 100;
             account.winnerPool = Math.round((account.totalPool - account.commissionPool) * 100) / 100;
@@ -301,16 +386,34 @@ const updatePassword = (accountId, contact, newPassword) => {
 const getAllFromTable = (table, withLedger = false) => {
     if (!db) return [];
     try {
+        const { activeCycleKey, cycleStartISO } = getActiveCycleWindow();
         let gamePoolMap = null;
         if (table === 'games') {
-            const poolRows = db.prepare('SELECT gameId, COALESCE(SUM(totalAmount), 0) as totalPool FROM bets GROUP BY gameId').all();
+            const poolRows = db.prepare('SELECT gameId, COALESCE(SUM(totalAmount), 0) as totalPool FROM bets WHERE cycleKey = ? GROUP BY gameId').all(activeCycleKey);
             gamePoolMap = new Map(poolRows.map(r => [r.gameId, r.totalPool]));
         }
-        return db.prepare(`SELECT * FROM ${table}`).all().map(acc => {
+        const rows = table === 'bets'
+            ? db.prepare('SELECT * FROM bets WHERE cycleKey = ? ORDER BY timestamp ASC').all(activeCycleKey)
+            : db.prepare(`SELECT * FROM ${table}`).all();
+
+        let ledgerMap = null;
+        if (withLedger && table !== 'games' && table !== 'bets') {
+            const expectedType = table.slice(0, -1).toUpperCase();
+            const currentLedgers = db.prepare(
+                'SELECT * FROM ledgers WHERE UPPER(accountType) = ? AND timestamp >= ? ORDER BY timestamp ASC'
+            ).all(expectedType, cycleStartISO);
+            ledgerMap = new Map();
+            currentLedgers.forEach(entry => {
+                const key = String(entry.accountId || '').toLowerCase();
+                if (!ledgerMap.has(key)) ledgerMap.set(key, []);
+                ledgerMap.get(key).push(entry);
+            });
+        }
+
+        return rows.map(acc => {
             try {
-                if (withLedger && acc.id) {
-                    const expectedType = table.slice(0, -1).toUpperCase();
-                    acc.ledger = db.prepare('SELECT * FROM ledgers WHERE LOWER(accountId) = LOWER(?) AND UPPER(accountType) = ? ORDER BY timestamp ASC').all(acc.id, expectedType);
+                if (withLedger && acc.id && table !== 'games' && table !== 'bets') {
+                    acc.ledger = ledgerMap?.get(String(acc.id).toLowerCase()) || [];
                 }
                 if (table === 'games' && acc.drawTime) {
                     acc.isManuallyClosed = !!acc.isManuallyClosed;
@@ -553,7 +656,8 @@ const getEffectiveMultiplier = (subGameType, userPrizeRates) => {
 const getGamePayoutBudget = (game) => {
     const adminRow = db.prepare("SELECT id, secondWallet FROM admins WHERE LOWER(id) = 'guru'").get();
     if (!adminRow) throw { status: 500, message: 'Admin Second Wallet unavailable.' };
-    const gameBets = db.prepare('SELECT * FROM bets WHERE gameId = ? ORDER BY timestamp ASC, id ASC').all(game.id).map(b => ({
+    const { activeCycleKey } = getActiveCycleWindow();
+    const gameBets = db.prepare('SELECT * FROM bets WHERE gameId = ? AND cycleKey = ? ORDER BY timestamp ASC, id ASC').all(game.id, activeCycleKey).map(b => ({
         ...b,
         numbers: typeof b.numbers === 'string' ? JSON.parse(b.numbers) : b.numbers
     }));
@@ -563,7 +667,10 @@ const getGamePayoutBudget = (game) => {
     const secondWalletBalance = Math.round((Number(adminRow.secondWallet) || 0) * 100) / 100;
     const otherUnsettledReserved = getReservedUnsettledPool(game.id);
     const secondWalletAvailableForGame = Math.max(0, Math.round((secondWalletBalance - otherUnsettledReserved - commissionAmount) * 100) / 100);
-    const availablePayoutPool = Math.max(0, Math.min(winnerPoolAmount, secondWalletAvailableForGame));
+    const carryoverPool = Math.max(0, Math.round((secondWalletAvailableForGame - winnerPoolAmount) * 100) / 100);
+    // Include any remaining unreserved balance in the 2nd Wallet as carryover alongside today's 90% pool,
+    // while strictly protecting this game's 10% commission and other unsettled games' reserves.
+    const availablePayoutPool = secondWalletAvailableForGame;
 
     return {
         adminRow,
@@ -574,6 +681,7 @@ const getGamePayoutBudget = (game) => {
         secondWalletBalance,
         otherUnsettledReserved,
         secondWalletAvailableForGame,
+        carryoverPool,
         availablePayoutPool
     };
 };
@@ -706,13 +814,14 @@ const settleGamePayoutsInternal = (gameId, verifiedBy = 'Guru') => {
 
     const totalPaidOut = Math.round(totalRequiredPayout * 100) / 100;
     const unclaimedRetained = Math.max(0, Math.round((winnerPoolAmount - totalPaidOut) * 100) / 100);
+    const carryoverUsed = Math.max(0, Math.round((totalPaidOut - winnerPoolAmount) * 100) / 100);
     const settledAt = new Date().toISOString();
     const settlementId = uuidv4();
 
     db.prepare(`
         INSERT INTO game_settlements
-        (id, gameId, gameName, drawTime, cycleKey, winningNumber, totalCollection, commissionRate, commissionAmount, winnerPoolAmount, totalPaidOut, unclaimedRetained, refundedAmount, winnersCount, status, verifiedBy, settledAt)
-        VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+        (id, gameId, gameName, drawTime, cycleKey, winningNumber, totalCollection, commissionRate, commissionAmount, winnerPoolAmount, totalPaidOut, unclaimedRetained, carryoverUsed, refundedAmount, winnersCount, status, verifiedBy, settledAt)
+        VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
     `).run(
         settlementId,
         game.id,
@@ -726,6 +835,7 @@ const settleGamePayoutsInternal = (gameId, verifiedBy = 'Guru') => {
         winnerPoolAmount,
         totalPaidOut,
         unclaimedRetained,
+        carryoverUsed,
         0,
         payoutPlan.length,
         'SETTLED',
@@ -842,7 +952,7 @@ const refundGameNoResultInternal = ({ game, gameBets, allUsers, adminRow, trigge
     );
 
     gameBets.forEach(bet => {
-        const user = allUsers[bet.userId];
+        const user = allUsers[bet.userId] || allUsers[String(bet.userId || '').toLowerCase()];
         const refundAmt = Math.round((Number(bet.totalAmount) || 0) * 100) / 100;
         if (!user || refundAmt <= 0) return;
 
@@ -864,6 +974,30 @@ const refundGameNoResultInternal = ({ game, gameBets, allUsers, adminRow, trigge
             debit: swDebit,
             credit: 0
         });
+
+        const betUserComm = Math.round((Number(bet.userCommission) || 0) * 100) / 100;
+        const betDealerComm = Math.round((Number(bet.dealerCommission) || 0) * 100) / 100;
+        const dealerRow = bet.dealerId
+            ? db.prepare('SELECT id, name, wallet FROM dealers WHERE LOWER(id) = LOWER(?)').get(bet.dealerId)
+            : null;
+
+        if (betUserComm > 0 && dealerRow) {
+            const freshUser = db.prepare('SELECT wallet FROM users WHERE LOWER(id) = LOWER(?)').get(user.id);
+            const revUserComm = Math.min(betUserComm, Math.max(0, Math.round((Number(freshUser?.wallet) || 0) * 100) / 100));
+            if (revUserComm > 0) {
+                addLedgerEntry(user.id, 'USER', `No-Result Commission Reversal: ${game.name}`, revUserComm, 0);
+                addLedgerEntry(dealerRow.id, 'DEALER', `No-Result User Commission Reversal (${game.name} · ${user.name})`, 0, revUserComm);
+            }
+        }
+
+        if (betDealerComm > 0 && dealerRow) {
+            const freshDealer = db.prepare('SELECT wallet FROM dealers WHERE LOWER(id) = LOWER(?)').get(dealerRow.id);
+            const revDealerComm = Math.min(betDealerComm, Math.max(0, Math.round((Number(freshDealer?.wallet) || 0) * 100) / 100));
+            if (revDealerComm > 0) {
+                addLedgerEntry(dealerRow.id, 'DEALER', `No-Result Admin Commission Reversal (${game.name} · ${user.name})`, revDealerComm, 0);
+                addLedgerEntry(adminRow.id, 'ADMIN', `No-Result Dealer Commission Reversal: ${dealerRow.name} (${dealerRow.id}) · ${game.name}`, 0, revDealerComm);
+            }
+        }
     });
 
     db.prepare("UPDATE games SET winningNumber = NULL, payoutsApproved = 1, isManuallyClosed = 1, drawStatus = 'NO_RESULT_REFUNDED' WHERE id = ?").run(game.id);
@@ -1314,14 +1448,16 @@ const executeAutomatedDrawForGame = (gameId, triggeredBy = 'AUTO_SCHEDULER') => 
             if (isAKWaiting) {
                 const akBudget = getGamePayoutBudget(akGame);
                 const akOpenDigit = akGame.winningNumber.slice(0, 1);
+                const otherReservedWithoutAKAndAKC = Math.max(0, Math.round((getReservedUnsettledPool(game.id) - akBudget.totalCollection) * 100) / 100);
+                const sharedHeadroom = Math.max(0, Math.round((budget.secondWalletBalance - otherReservedWithoutAKAndAKC - budget.commissionAmount - akBudget.commissionAmount) * 100) / 100);
                 const jointSolvent = solvency.solventCandidates
                     .map(cand => {
                         const akEval = computeCandidatePayoutForGame(akGame.name, `${akOpenDigit}${cand.number}`, akBudget.gameBets, allUsers);
-                        const combinedNeed = cand.requiredPayout + akEval.totalRequiredPayout;
-                        const sharedHeadroom = Math.max(0, Math.round((budget.secondWalletBalance - getReservedUnsettledPool(null) + budget.totalCollection + akBudget.totalCollection - budget.commissionAmount - akBudget.commissionAmount) * 100) / 100);
+                        const combinedNeed = Math.round((cand.requiredPayout + akEval.totalRequiredPayout) * 100) / 100;
+                        const akPostAkcAvailable = Math.max(0, Math.round((sharedHeadroom - cand.requiredPayout) * 100) / 100);
                         return {
                             cand,
-                            akSolvent: akEval.totalRequiredPayout <= akBudget.availablePayoutPool && combinedNeed <= sharedHeadroom,
+                            akSolvent: combinedNeed <= sharedHeadroom && akEval.totalRequiredPayout <= akPostAkcAvailable,
                             combinedClients: cand.eligibleClientsCount + akEval.eligibleClientsCount
                         };
                     })
@@ -1450,15 +1586,20 @@ const executeAutomatedDrawForGame = (gameId, triggeredBy = 'AUTO_SCHEDULER') => 
 const processAutomatedDraws = () => {
     if (!db || !isSchemaValid()) return [];
     const results = [];
-    const games = db.prepare('SELECT * FROM games ORDER BY drawTime ASC').all();
-    const akcGame = games.find(g => g.name === 'AKC');
+    // Sort by actual market-cycle draw time (16:00 PKT -> 15:59 PKT next day) so AK (21:55) always precedes AKC (00:55)
+    const games = db.prepare('SELECT * FROM games').all().sort((a, b) => {
+        const ta = getGameCycle(a.drawTime).drawClosePKT.getTime();
+        const tb = getGameCycle(b.drawTime).drawClosePKT.getTime();
+        return ta - tb;
+    });
 
     for (const game of games) {
         if (game.payoutsApproved || game.drawStatus === 'NO_RESULT_REFUNDED') continue;
         if (isGameEffectiveOpen(game)) continue;
         if (game.winningNumber && !game.winningNumber.endsWith('_')) continue;
         if (game.winningNumber && game.winningNumber.endsWith('_')) {
-            const akcReady = akcGame && ((akcGame.winningNumber && /^\d$/.test(akcGame.winningNumber)) || akcGame.drawStatus === 'NO_RESULT_REFUNDED');
+            const freshAkc = db.prepare("SELECT * FROM games WHERE name = 'AKC'").get();
+            const akcReady = freshAkc && ((freshAkc.winningNumber && /^\d$/.test(freshAkc.winningNumber)) || freshAkc.drawStatus === 'NO_RESULT_REFUNDED');
             if (!akcReady) {
                 continue;
             }
@@ -1538,55 +1679,128 @@ const approvePayoutsForGame = (gameId, verifiedBy = 'Guru') => {
     return updatedGame;
 };
 
-const getFinancialSummary = () => {
+const getFinancialSummary = (filter = {}) => {
     if (!db) return null;
-    const games = db.prepare("SELECT * FROM games WHERE winningNumber IS NOT NULL OR drawStatus = 'NO_RESULT_REFUNDED'").all();
-    const allBets = db.prepare('SELECT * FROM bets').all().map(b => ({ ...b, numbers: JSON.parse(b.numbers) }));
+    const range = resolveDateFilter(filter);
+    const { activeCycleKey } = getActiveCycleWindow();
     const allUsers = buildUsersLookup();
     const adminRow = db.prepare("SELECT secondWallet, secretWallet, wallet FROM admins WHERE LOWER(id) = 'guru'").get();
+    const mainWalletBalance = Math.round((Number(adminRow?.wallet) || 0) * 100) / 100;
     const secondWallet = Number(adminRow?.secondWallet ?? adminRow?.secretWallet) || 0;
     const reserved = getReservedUnsettledPool();
     const transferableBalance = Math.max(0, Math.round((secondWallet - reserved) * 100) / 100);
 
-    const summary = games.map(game => {
-        const cycleKey = getCycleKey(game.drawTime);
-        const settlement = db.prepare('SELECT * FROM game_settlements WHERE gameId = ? AND cycleKey = ?').get(game.id, cycleKey);
-        if (settlement) {
+    let summary = [];
+    let totalBetsCount = 0;
+    let totalPlayedAmount = 0;
+    let totalDealerCommissions = 0;
+    let totalUserCommissions = 0;
+
+    if (range.isArchiveQuery) {
+        const archivedSettlements = db.prepare(
+            'SELECT * FROM game_settlements WHERE settledAt >= ? AND settledAt <= ? ORDER BY settledAt DESC'
+        ).all(range.startIso, range.endIso);
+        const archivedBets = db.prepare(
+            'SELECT b.*, g.name as gameName FROM bets b LEFT JOIN games g ON g.id = b.gameId WHERE b.timestamp >= ? AND b.timestamp <= ?'
+        ).all(range.startIso, range.endIso);
+        totalBetsCount = archivedBets.length;
+        totalPlayedAmount = Math.round(archivedBets.reduce((s, b) => s + (Number(b.totalAmount) || 0), 0) * 100) / 100;
+        totalDealerCommissions = Math.round(archivedBets.reduce((s, b) => s + (Number(b.dealerCommission) || 0), 0) * 100) / 100;
+        totalUserCommissions = Math.round(archivedBets.reduce((s, b) => s + (Number(b.userCommission) || 0), 0) * 100) / 100;
+
+        const settledGameIds = new Set(archivedSettlements.map(s => s.gameId));
+        summary = archivedSettlements.map(settlement => ({
+            gameName: settlement.gameName,
+            winningNumber: settlement.status === 'NO_RESULT_REFUNDED' ? 'REFUNDED' : settlement.winningNumber,
+            totalStake: Number(settlement.totalCollection) || 0,
+            totalPayouts: Number(settlement.totalPaidOut) || 0,
+            savedToSecret: Number(settlement.unclaimedRetained) || 0,
+            carryoverUsed: Number(settlement.carryoverUsed) || 0,
+            refundedAmount: Number(settlement.refundedAmount) || 0,
+            totalDealerProfit: 0,
+            totalCommissions: Number(settlement.commissionAmount) || 0,
+            netProfit: Math.round(((Number(settlement.commissionAmount) || 0) + (Number(settlement.unclaimedRetained) || 0)) * 100) / 100
+        }));
+
+        // Also reflect any unsettled played bets in the archived window
+        const pendingArchiveByGame = new Map();
+        archivedBets.forEach(b => {
+            if (settledGameIds.has(b.gameId)) return;
+            const prev = pendingArchiveByGame.get(b.gameId) || { gameName: b.gameName || b.gameId, totalStake: 0 };
+            prev.totalStake = Math.round((prev.totalStake + (Number(b.totalAmount) || 0)) * 100) / 100;
+            pendingArchiveByGame.set(b.gameId, prev);
+        });
+        pendingArchiveByGame.forEach(entry => {
+            const estCommission = Math.round(entry.totalStake * 0.10 * 100) / 100;
+            summary.push({
+                gameName: entry.gameName,
+                winningNumber: 'PENDING',
+                totalStake: entry.totalStake,
+                totalPayouts: 0,
+                savedToSecret: 0,
+                carryoverUsed: 0,
+                refundedAmount: 0,
+                totalDealerProfit: 0,
+                totalCommissions: estCommission,
+                netProfit: estCommission
+            });
+        });
+    } else {
+        const allGames = db.prepare('SELECT * FROM games').all();
+        const currentBets = db.prepare('SELECT * FROM bets WHERE cycleKey = ?').all(activeCycleKey).map(b => ({ ...b, numbers: JSON.parse(b.numbers) }));
+        totalBetsCount = currentBets.length;
+        totalPlayedAmount = Math.round(currentBets.reduce((s, b) => s + (Number(b.totalAmount) || 0), 0) * 100) / 100;
+        totalDealerCommissions = Math.round(currentBets.reduce((s, b) => s + (Number(b.dealerCommission) || 0), 0) * 100) / 100;
+        totalUserCommissions = Math.round(currentBets.reduce((s, b) => s + (Number(b.userCommission) || 0), 0) * 100) / 100;
+
+        const gamesWithBets = new Set(currentBets.map(b => b.gameId));
+        const activeOrSettledGames = allGames.filter(g =>
+            g.winningNumber !== null ||
+            g.drawStatus === 'NO_RESULT_REFUNDED' ||
+            gamesWithBets.has(g.id)
+        );
+
+        summary = activeOrSettledGames.map(game => {
+            const settlement = db.prepare('SELECT * FROM game_settlements WHERE gameId = ? AND cycleKey = ?').get(game.id, activeCycleKey);
+            if (settlement) {
+                return {
+                    gameName: game.name,
+                    winningNumber: settlement.status === 'NO_RESULT_REFUNDED' ? 'REFUNDED' : settlement.winningNumber,
+                    totalStake: Number(settlement.totalCollection) || 0,
+                    totalPayouts: Number(settlement.totalPaidOut) || 0,
+                    savedToSecret: Number(settlement.unclaimedRetained) || 0,
+                    carryoverUsed: Number(settlement.carryoverUsed) || 0,
+                    refundedAmount: Number(settlement.refundedAmount) || 0,
+                    totalDealerProfit: 0,
+                    totalCommissions: Number(settlement.commissionAmount) || 0,
+                    netProfit: Math.round(((Number(settlement.commissionAmount) || 0) + (Number(settlement.unclaimedRetained) || 0)) * 100) / 100
+                };
+            }
+
+            const gameBets = currentBets.filter(b => b.gameId === game.id);
+            const totalStake = Math.round(gameBets.reduce((s, b) => s + b.totalAmount, 0) * 100) / 100;
+            const houseCommission = Math.round(totalStake * 0.10 * 100) / 100;
+            const winnerPool = Math.round((totalStake - houseCommission) * 100) / 100;
+            let payouts = 0;
+            let savedToSecret = 0;
+            if (game.winningNumber && !game.winningNumber.endsWith('_')) {
+                payouts = computeCandidatePayoutForGame(game.name, game.winningNumber, gameBets, allUsers).totalRequiredPayout;
+                savedToSecret = Math.max(0, Math.round((winnerPool - payouts) * 100) / 100);
+            }
             return {
                 gameName: game.name,
-                winningNumber: settlement.status === 'NO_RESULT_REFUNDED' ? 'REFUNDED' : settlement.winningNumber,
-                totalStake: Number(settlement.totalCollection) || 0,
-                totalPayouts: Number(settlement.totalPaidOut) || 0,
-                savedToSecret: Number(settlement.unclaimedRetained) || 0,
-                refundedAmount: Number(settlement.refundedAmount) || 0,
+                winningNumber: game.winningNumber || 'PENDING',
+                totalStake,
+                totalPayouts: payouts,
+                savedToSecret,
+                carryoverUsed: 0,
+                refundedAmount: 0,
                 totalDealerProfit: 0,
-                totalCommissions: Number(settlement.commissionAmount) || 0,
-                netProfit: Math.round(((Number(settlement.commissionAmount) || 0) + (Number(settlement.unclaimedRetained) || 0)) * 100) / 100
+                totalCommissions: houseCommission,
+                netProfit: Math.round((houseCommission + savedToSecret) * 100) / 100
             };
-        }
-
-        const gameBets = allBets.filter(b => b.gameId === game.id);
-        const totalStake = Math.round(gameBets.reduce((s, b) => s + b.totalAmount, 0) * 100) / 100;
-        const houseCommission = Math.round(totalStake * 0.10 * 100) / 100;
-        const winnerPool = Math.round((totalStake - houseCommission) * 100) / 100;
-        let payouts = 0;
-        let savedToSecret = 0;
-        if (game.winningNumber && !game.winningNumber.endsWith('_')) {
-            payouts = computeCandidatePayoutForGame(game.name, game.winningNumber, gameBets, allUsers).totalRequiredPayout;
-            savedToSecret = Math.max(0, Math.round((winnerPool - payouts) * 100) / 100);
-        }
-        return {
-            gameName: game.name,
-            winningNumber: game.winningNumber || 'PENDING',
-            totalStake,
-            totalPayouts: payouts,
-            savedToSecret,
-            refundedAmount: 0,
-            totalDealerProfit: 0,
-            totalCommissions: houseCommission,
-            netProfit: Math.round((houseCommission + savedToSecret) * 100) / 100
-        };
-    });
+        });
+    }
 
     const totals = summary.reduce((t, g) => {
         t.totalStake = Math.round((t.totalStake + g.totalStake) * 100) / 100;
@@ -1598,22 +1812,39 @@ const getFinancialSummary = () => {
         return t;
     }, {
         totalStake: 0,
+        totalPlayedAmount,
         totalPayouts: 0,
         totalSavedToSecret: 0,
         totalDealerProfit: 0,
         totalCommissions: 0,
+        totalDealerCommissions,
+        totalUserCommissions,
         netProfit: 0,
+        mainWalletBalance,
         secondWallet,
         secretWallet: secondWallet,
         reservedUnsettledPool: reserved,
         transferableBalance
     });
 
-    return { games: summary.sort((a, b) => a.gameName.localeCompare(b.gameName)), totals, totalBets: allBets.length };
+    if (totals.totalStake < totalPlayedAmount) {
+        totals.totalStake = totalPlayedAmount;
+    }
+
+    return {
+        games: summary.sort((a, b) => a.gameName.localeCompare(b.gameName)),
+        totals,
+        totalBets: totalBetsCount,
+        filterDate: range.date || null,
+        cycleKey: range.cycleKey || null
+    };
 };
 
-const getSecondWalletReport = () => {
+const getSecondWalletReport = (filter = {}) => {
     if (!db) return null;
+    const range = resolveDateFilter(filter);
+    const { activeCycleKey } = getActiveCycleWindow();
+
     const adminRow = db.prepare("SELECT wallet, secondWallet, secretWallet FROM admins WHERE LOWER(id) = 'guru'").get();
     const secondWalletBalance = Number(adminRow?.secondWallet ?? adminRow?.secretWallet) || 0;
     const mainWalletBalance = Number(adminRow?.wallet) || 0;
@@ -1624,8 +1855,9 @@ const getSecondWalletReport = () => {
     const betStatsRows = db.prepare(`
         SELECT gameId, COUNT(*) as betsCount, COALESCE(SUM(totalAmount), 0) as totalCollection
         FROM bets
+        WHERE cycleKey = ?
         GROUP BY gameId
-    `).all();
+    `).all(activeCycleKey);
     const betStatsMap = new Map(betStatsRows.map(r => [r.gameId, r]));
 
     const activeGameCollections = games.map(g => {
@@ -1649,20 +1881,33 @@ const getSecondWalletReport = () => {
         };
     });
 
-    const settlements = db.prepare('SELECT * FROM game_settlements ORDER BY settledAt DESC').all();
-    const payoutRecords = db.prepare('SELECT * FROM payout_records ORDER BY settledAt DESC LIMIT 500').all().map(r => {
+    const settlements = range.isArchiveQuery
+        ? db.prepare('SELECT * FROM game_settlements WHERE settledAt >= ? AND settledAt <= ? ORDER BY settledAt DESC').all(range.startIso, range.endIso)
+        : db.prepare('SELECT * FROM game_settlements WHERE cycleKey = ? ORDER BY settledAt DESC').all(activeCycleKey);
+
+    const payoutRecords = (range.isArchiveQuery
+        ? db.prepare('SELECT * FROM payout_records WHERE settledAt >= ? AND settledAt <= ? ORDER BY settledAt DESC').all(range.startIso, range.endIso)
+        : db.prepare('SELECT * FROM payout_records WHERE cycleKey = ? ORDER BY settledAt DESC').all(activeCycleKey)
+    ).map(r => {
         let matched = [];
         try { matched = JSON.parse(r.matchedNumbers); } catch (e) {}
         return { ...r, matchedNumbers: matched };
     });
-    const transactions = db.prepare('SELECT * FROM second_wallet_transactions ORDER BY timestamp DESC LIMIT 500').all();
-    const drawAudits = db.prepare('SELECT * FROM draw_audits ORDER BY generatedAt DESC LIMIT 200').all();
+
+    const transactions = range.isArchiveQuery
+        ? db.prepare('SELECT * FROM second_wallet_transactions WHERE timestamp >= ? AND timestamp <= ? ORDER BY timestamp DESC').all(range.startIso, range.endIso)
+        : db.prepare('SELECT * FROM second_wallet_transactions WHERE timestamp >= ? ORDER BY timestamp DESC').all(range.startIso);
+
+    const drawAudits = range.isArchiveQuery
+        ? db.prepare('SELECT * FROM draw_audits WHERE generatedAt >= ? AND generatedAt <= ? ORDER BY generatedAt DESC').all(range.startIso, range.endIso)
+        : db.prepare('SELECT * FROM draw_audits WHERE cycleKey = ? ORDER BY generatedAt DESC').all(activeCycleKey);
 
     const totals = settlements.reduce((acc, s) => {
         acc.totalCollected = Math.round((acc.totalCollected + (Number(s.totalCollection) || 0)) * 100) / 100;
         acc.totalCommission = Math.round((acc.totalCommission + (Number(s.commissionAmount) || 0)) * 100) / 100;
         acc.totalPaidOut = Math.round((acc.totalPaidOut + (Number(s.totalPaidOut) || 0)) * 100) / 100;
         acc.totalUnclaimedRetained = Math.round((acc.totalUnclaimedRetained + (Number(s.unclaimedRetained) || 0)) * 100) / 100;
+        acc.totalCarryoverUsed = Math.round((acc.totalCarryoverUsed + (Number(s.carryoverUsed) || 0)) * 100) / 100;
         acc.totalRefunded = Math.round((acc.totalRefunded + (Number(s.refundedAmount) || 0)) * 100) / 100;
         return acc;
     }, {
@@ -1670,17 +1915,42 @@ const getSecondWalletReport = () => {
         totalCommission: 0,
         totalPaidOut: 0,
         totalUnclaimedRetained: 0,
+        totalCarryoverUsed: 0,
         totalRefunded: 0,
         settledGamesCount: settlements.length,
         payoutRecordsCount: payoutRecords.length
     });
+
+    const allTimeAgg = db.prepare(`
+        SELECT
+            COALESCE(SUM(totalCollection), 0) as totalCollected,
+            COALESCE(SUM(commissionAmount), 0) as totalCommission,
+            COALESCE(SUM(totalPaidOut), 0) as totalPaidOut,
+            COALESCE(SUM(unclaimedRetained), 0) as totalUnclaimedRetained,
+            COALESCE(SUM(carryoverUsed), 0) as totalCarryoverUsed,
+            COALESCE(SUM(refundedAmount), 0) as totalRefunded,
+            COUNT(*) as settledGamesCount
+        FROM game_settlements
+    `).get();
 
     return {
         secondWalletBalance,
         mainWalletBalance,
         reservedUnsettledPool,
         transferableBalance,
+        carryoverPool: transferableBalance,
+        filterDate: range.date || null,
+        cycleKey: range.cycleKey || null,
         totals,
+        allTimeTotals: {
+            totalCollected: Math.round((Number(allTimeAgg?.totalCollected) || 0) * 100) / 100,
+            totalCommission: Math.round((Number(allTimeAgg?.totalCommission) || 0) * 100) / 100,
+            totalPaidOut: Math.round((Number(allTimeAgg?.totalPaidOut) || 0) * 100) / 100,
+            totalUnclaimedRetained: Math.round((Number(allTimeAgg?.totalUnclaimedRetained) || 0) * 100) / 100,
+            totalCarryoverUsed: Math.round((Number(allTimeAgg?.totalCarryoverUsed) || 0) * 100) / 100,
+            totalRefunded: Math.round((Number(allTimeAgg?.totalRefunded) || 0) * 100) / 100,
+            settledGamesCount: Number(allTimeAgg?.settledGamesCount) || 0
+        },
         activeGameCollections,
         settlements,
         payoutRecords,
@@ -1702,7 +1972,7 @@ const createDealer = (d) => {
     const initialWallet = Math.round(sanitizeNumber(d.wallet, 0) * 100) / 100;
     const commRate = sanitizeNumber(d.commissionRate, 10);
     if (initialWallet < 0) throw { status: 400, message: 'Initial wallet balance cannot be negative.' };
-    if (commRate < 0) throw { status: 400, message: 'Commission rate cannot be negative.' };
+    if (commRate < 0 || commRate > 100) throw { status: 400, message: 'Commission rate must be between 0% and 100%.' };
 
     const existing = findAccountForLogin(cleanId);
     if (existing.account) throw { status: 400, message: `Login ID "${cleanId}" is already active.` };
@@ -1750,7 +2020,7 @@ const updateDealer = (d, originalId) => {
         twoDigit: sanitizeNumber(d?.prizeRates?.twoDigit, existingRates.twoDigit ?? 900)
     };
     const commRate = sanitizeNumber(d?.commissionRate, existing.commissionRate);
-    if (commRate < 0) throw { status: 400, message: 'Commission rate cannot be negative.' };
+    if (commRate < 0 || commRate > 100) throw { status: 400, message: 'Commission rate must be between 0% and 100%.' };
     const nextName = typeof d?.name === 'string' && d.name.trim() ? d.name.trim() : existing.name;
 
     runInTransaction(() => {
@@ -1773,24 +2043,64 @@ const updateDealer = (d, originalId) => {
 };
 
 const findUsersByDealerId = (id) => db.prepare('SELECT id FROM users WHERE LOWER(dealerId) = LOWER(?)').all(id).map(u => findAccountById(u.id, 'users'));
-const findBetsByDealerId = (id) => db.prepare('SELECT * FROM bets WHERE LOWER(dealerId) = LOWER(?) ORDER BY timestamp DESC').all(id).map(b => ({ ...b, numbers: JSON.parse(b.numbers) }));
-const findBetsByUserId = (id) => {
-    const userBets = db.prepare('SELECT * FROM bets WHERE LOWER(userId) = LOWER(?) ORDER BY timestamp DESC').all(id).map(b => ({ ...b, numbers: JSON.parse(b.numbers) }));
+
+const findBetsByDealerId = (id, filter = {}) => {
+    const range = resolveDateFilter(filter);
+    const rows = range.isArchiveQuery
+        ? db.prepare('SELECT * FROM bets WHERE LOWER(dealerId) = LOWER(?) AND timestamp >= ? AND timestamp <= ? ORDER BY timestamp DESC').all(id, range.startIso, range.endIso)
+        : db.prepare('SELECT * FROM bets WHERE LOWER(dealerId) = LOWER(?) AND cycleKey = ? ORDER BY timestamp DESC').all(id, range.cycleKey);
+    return rows.map(b => ({ ...b, numbers: JSON.parse(b.numbers) }));
+};
+
+const getBetsByDate = (filter = {}) => {
+    const range = resolveDateFilter(filter);
+    const rows = range.isArchiveQuery
+        ? db.prepare('SELECT * FROM bets WHERE timestamp >= ? AND timestamp <= ? ORDER BY timestamp DESC').all(range.startIso, range.endIso)
+        : db.prepare('SELECT * FROM bets WHERE cycleKey = ? ORDER BY timestamp DESC').all(range.cycleKey);
+    return rows.map(b => ({ ...b, numbers: JSON.parse(b.numbers) }));
+};
+
+const findBetsByUserId = (id, filter = {}) => {
+    const range = resolveDateFilter(filter);
+    const rawRows = range.isArchiveQuery
+        ? db.prepare('SELECT * FROM bets WHERE LOWER(userId) = LOWER(?) AND timestamp >= ? AND timestamp <= ? ORDER BY timestamp DESC').all(id, range.startIso, range.endIso)
+        : db.prepare('SELECT * FROM bets WHERE LOWER(userId) = LOWER(?) AND cycleKey = ? ORDER BY timestamp DESC').all(id, range.cycleKey);
+    const userBets = rawRows.map(b => ({ ...b, numbers: JSON.parse(b.numbers) }));
     if (userBets.length === 0) return [];
     const gamesById = Object.fromEntries(db.prepare('SELECT * FROM games').all().map(g => [g.id, g]));
     const payoutRows = db.prepare('SELECT betId, payoutAmount FROM payout_records WHERE LOWER(userId) = LOWER(?)').all(id);
     const payoutByBetId = new Map(payoutRows.map(r => [r.betId, Number(r.payoutAmount) || 0]));
-    const user = findAccountById(id, 'users');
+    const cycleKeys = Array.from(new Set(userBets.map(b => b.cycleKey).filter(Boolean)));
+    const settlementByGameCycle = new Map();
+    if (cycleKeys.length > 0) {
+        const placeholders = cycleKeys.map(() => '?').join(',');
+        db.prepare(`SELECT gameId, cycleKey, status, winningNumber FROM game_settlements WHERE cycleKey IN (${placeholders})`).all(...cycleKeys)
+            .forEach(s => settlementByGameCycle.set(`${s.gameId}|${s.cycleKey}`, s));
+    }
+    const user = findAccountById(id, 'users', { includeLedger: false });
 
     return userBets.map(bet => {
         const game = gamesById[bet.gameId];
-        if (game && game.drawStatus === 'NO_RESULT_REFUNDED') {
+        const settlement = bet.cycleKey ? settlementByGameCycle.get(`${bet.gameId}|${bet.cycleKey}`) : null;
+        if (settlement) {
+            if (settlement.status === 'NO_RESULT_REFUNDED') {
+                return { ...bet, payout: 0, isRefunded: true, settlementStatus: 'NO_RESULT_REFUNDED', settlementWinningNumber: null };
+            }
+            return {
+                ...bet,
+                payout: payoutByBetId.get(bet.id) || 0,
+                isRefunded: false,
+                settlementStatus: settlement.status || 'SETTLED',
+                settlementWinningNumber: settlement.winningNumber
+            };
+        }
+        if (game && game.drawStatus === 'NO_RESULT_REFUNDED' && (!bet.cycleKey || bet.cycleKey === getActiveCycleWindow().activeCycleKey)) {
             return { ...bet, payout: 0, isRefunded: true };
         }
         if (payoutByBetId.has(bet.id)) {
             return { ...bet, payout: payoutByBetId.get(bet.id), isRefunded: false };
         }
-        if (!game || game.payoutsApproved || !game.winningNumber || game.winningNumber.endsWith('_')) {
+        if (!game || game.payoutsApproved || !game.winningNumber || game.winningNumber.endsWith('_') || (bet.cycleKey && bet.cycleKey !== getActiveCycleWindow().activeCycleKey)) {
             return { ...bet, payout: 0, isRefunded: false };
         }
         const { winningStake } = getMatchingNumbersAndStakeForBet(bet, game);
@@ -1800,7 +2110,10 @@ const findBetsByUserId = (id) => {
         return { ...bet, payout, isRefunded: false };
     });
 };
-const findBetsByGameId = (id) => db.prepare('SELECT * FROM bets WHERE gameId = ?').all(id).map(b => ({ ...b, numbers: JSON.parse(b.numbers) }));
+const findBetsByGameId = (id) => {
+    const { activeCycleKey } = getActiveCycleWindow();
+    return db.prepare('SELECT * FROM bets WHERE gameId = ? AND cycleKey = ?').all(id, activeCycleKey).map(b => ({ ...b, numbers: JSON.parse(b.numbers) }));
+};
 
 const findUserByDealer = (uId, dId) => {
     const stmt = db.prepare('SELECT * FROM users WHERE LOWER(id) = LOWER(?) AND LOWER(dealerId) = LOWER(?)');
@@ -1824,7 +2137,7 @@ const createUser = (u, dId, dep = 0) => {
     if (!dealer || dealer.wallet < depositAmount) throw { status: 400, message: 'Dealer liquidity insufficient for allocation.' };
 
     const commRate = sanitizeNumber(u.commissionRate, 0);
-    if (commRate < 0) throw { status: 400, message: 'Commission rate cannot be negative.' };
+    if (commRate < 0 || commRate > 100) throw { status: 400, message: 'Commission rate must be between 0% and 100%.' };
 
     const prizeRates = {
         oneDigitOpen: sanitizeNumber(u.prizeRates?.oneDigitOpen, 90),
@@ -1880,7 +2193,7 @@ const updateUser = (u, uId, dId) => {
         perDraw: sanitizeNumber(u?.betLimits?.perDraw, existing.betLimits?.perDraw ?? 20000)
     };
     const commRate = sanitizeNumber(u?.commissionRate, existing.commissionRate);
-    if (commRate < 0) throw { status: 400, message: 'Commission rate cannot be negative.' };
+    if (commRate < 0 || commRate > 100) throw { status: 400, message: 'Commission rate must be between 0% and 100%.' };
     const nextName = typeof u?.name === 'string' && u.name.trim() ? u.name.trim() : existing.name;
 
     runInTransaction(() => {
@@ -1917,7 +2230,7 @@ const updateUserByAdmin = (u, uId) => {
         perDraw: sanitizeNumber(u?.betLimits?.perDraw, existing.betLimits?.perDraw ?? 20000)
     };
     const commRate = sanitizeNumber(u?.commissionRate, existing.commissionRate);
-    if (commRate < 0) throw { status: 400, message: 'Commission rate cannot be negative.' };
+    if (commRate < 0 || commRate > 100) throw { status: 400, message: 'Commission rate must be between 0% and 100%.' };
     const nextName = typeof u?.name === 'string' && u.name.trim() ? u.name.trim() : existing.name;
 
     runInTransaction(() => {
@@ -1939,12 +2252,13 @@ const updateUserByAdmin = (u, uId) => {
 const deleteUserByDealer = (uId, dId) => {
     const user = findUserByDealer(uId, dId);
     if (!user) throw { status: 404, message: "Member account not found." };
+    const { activeCycleKey } = getActiveCycleWindow();
     const activeBet = db.prepare(`
         SELECT b.id FROM bets b
         JOIN games g ON g.id = b.gameId
-        WHERE LOWER(b.userId) = LOWER(?) AND COALESCE(g.payoutsApproved, 0) = 0
+        WHERE LOWER(b.userId) = LOWER(?) AND b.cycleKey = ? AND COALESCE(g.payoutsApproved, 0) = 0
         LIMIT 1
-    `).get(user.id);
+    `).get(user.id, activeCycleKey);
     if (activeBet) {
         throw { status: 400, message: 'Cannot delete user while they have active unsettled bets in a pending market.' };
     }
@@ -1981,15 +2295,22 @@ const toggleUserRestrictionByDealer = (uId, dId) => {
     return findAccountById(uId, 'users');
 };
 
-const createBet = (b) => db.prepare('INSERT INTO bets (id, userId, dealerId, gameId, subGameType, numbers, amountPerNumber, totalAmount, timestamp) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?)').run(b.id, b.userId, b.dealerId, b.gameId, b.subGameType, b.numbers, b.amountPerNumber, b.totalAmount, b.timestamp);
+const createBet = (b) => db.prepare('INSERT INTO bets (id, userId, dealerId, gameId, subGameType, numbers, amountPerNumber, totalAmount, dealerCommission, userCommission, timestamp, cycleKey) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)').run(b.id, b.userId, b.dealerId, b.gameId, b.subGameType, b.numbers, b.amountPerNumber, b.totalAmount, Number(b.dealerCommission) || 0, Number(b.userCommission) || 0, b.timestamp, b.cycleKey || getActiveCycleWindow().activeCycleKey);
 
-const getNumberStakeSummary = ({ gameId, dealerId, date }) => {
+const getNumberStakeSummary = ({ gameId, dealerId, date, startIso, endIso } = {}) => {
     if (!db) return null;
+    const range = resolveDateFilter({ date, startIso, endIso });
     let query = 'SELECT gameId, subGameType, numbers, amountPerNumber, totalAmount FROM bets';
     const params = [], cond = [];
     if (gameId) { cond.push('gameId = ?'); params.push(gameId); }
     if (dealerId) { cond.push('LOWER(dealerId) = LOWER(?)'); params.push(dealerId); }
-    if (date) { cond.push('date(timestamp) = ?'); params.push(date); }
+    if (range.isArchiveQuery) {
+        cond.push('timestamp >= ? AND timestamp <= ?');
+        params.push(range.startIso, range.endIso);
+    } else {
+        cond.push('cycleKey = ?');
+        params.push(range.cycleKey);
+    }
     if (cond.length > 0) query += ' WHERE ' + cond.join(' AND ');
     const bets = db.prepare(query).all(...params);
     const summary = { '2-digit': new Map(), '1-open': new Map(), '1-close': new Map(), 'game-breakdown': new Map() };
@@ -2010,6 +2331,7 @@ const getNumberStakeSummary = ({ gameId, dealerId, date }) => {
 };
 
 const placeBulkBets = (uId, gId, groups, placedBy = 'USER') => {
+    ensureCurrentMarketCycle();
     let result = null;
     runInTransaction(() => {
         if (!Array.isArray(groups) || groups.length === 0) {
@@ -2061,8 +2383,9 @@ const placeBulkBets = (uId, gId, groups, placedBy = 'USER') => {
         const admin = db.prepare("SELECT id FROM admins WHERE LOWER(id) = 'guru'").get();
         if (!admin) throw { status: 500, message: 'Platform collection wallet unavailable.' };
 
+        const { activeCycleKey } = getActiveCycleWindow();
         const globalLimits = db.prepare('SELECT * FROM number_limits').all();
-        const existingBets = db.prepare('SELECT * FROM bets WHERE gameId = ?').all(gId);
+        const existingBets = db.prepare('SELECT * FROM bets WHERE gameId = ? AND cycleKey = ?').all(gId, activeCycleKey);
         const userExistingTotal = existingBets.filter(b => b.userId === uId).reduce((s, b) => s + b.totalAmount, 0);
         const requestTotal = Math.round(normalizedGroups.reduce((s, g) => s + g.numbers.length * g.amountPerNumber, 0) * 100) / 100;
 
@@ -2108,9 +2431,19 @@ const placeBulkBets = (uId, gId, groups, placedBy = 'USER') => {
         // 1. Debit full stake from user's main wallet
         addLedgerEntry(user.id, 'USER', `Ticket Entry: ${rawGame.name}`, requestTotal, 0);
 
+        const dealerCommRate = Math.max(0, Math.min(100, Number(dealer.commissionRate) || 0));
+        const userCommRate = Math.max(0, Math.min(100, Number(user.commissionRate) || 0));
+        let totalDealerComm = 0;
+        let totalUserComm = 0;
+
         const created = [];
         normalizedGroups.forEach(g => {
             const betTotal = Math.round(g.numbers.length * g.amountPerNumber * 100) / 100;
+            const betDealerComm = Math.round(betTotal * (dealerCommRate / 100) * 100) / 100;
+            const betUserComm = Math.round(betTotal * (userCommRate / 100) * 100) / 100;
+            totalDealerComm = Math.round((totalDealerComm + betDealerComm) * 100) / 100;
+            totalUserComm = Math.round((totalUserComm + betUserComm) * 100) / 100;
+
             const b = {
                 id: uuidv4(),
                 userId: uId,
@@ -2120,7 +2453,10 @@ const placeBulkBets = (uId, gId, groups, placedBy = 'USER') => {
                 numbers: JSON.stringify(g.numbers),
                 amountPerNumber: g.amountPerNumber,
                 totalAmount: betTotal,
-                timestamp: new Date().toISOString()
+                dealerCommission: betDealerComm,
+                userCommission: betUserComm,
+                timestamp: new Date().toISOString(),
+                cycleKey: activeCycleKey
             };
             createBet(b);
             // 2. Automatically record 100% of collected game amount in Admin Second Wallet
@@ -2139,6 +2475,50 @@ const placeBulkBets = (uId, gId, groups, placedBy = 'USER') => {
             });
             created.push({ ...b, numbers: g.numbers });
         });
+
+        // 3. Record configured Dealer Commission (Admin -> Dealer) and User Commission (Dealer -> User) in ledgers
+        if (totalDealerComm > 0) {
+            addLedgerEntry(
+                admin.id,
+                'ADMIN',
+                `Dealer Commission (${dealerCommRate}%): ${dealer.name} (${dealer.id}) · ${rawGame.name} [${user.name}]`,
+                totalDealerComm,
+                0
+            );
+            addLedgerEntry(
+                dealer.id,
+                'DEALER',
+                `Admin Commission (${dealerCommRate}% · ${rawGame.name} · ${user.name})`,
+                0,
+                totalDealerComm
+            );
+        }
+
+        if (totalUserComm > 0) {
+            const freshDealer = db.prepare('SELECT wallet FROM dealers WHERE id = ?').get(dealer.id);
+            const dealerAvail = Number(freshDealer?.wallet) || 0;
+            if (dealerAvail < totalUserComm) {
+                throw {
+                    status: 400,
+                    message: `Insufficient Dealer wallet balance (PKR ${dealerAvail.toLocaleString()}) to cover ${userCommRate}% User Commission (PKR ${totalUserComm.toLocaleString()}).`
+                };
+            }
+            addLedgerEntry(
+                dealer.id,
+                'DEALER',
+                `User Commission (${userCommRate}%): ${user.name} (${user.id}) · ${rawGame.name}`,
+                totalUserComm,
+                0
+            );
+            addLedgerEntry(
+                user.id,
+                'USER',
+                `Dealer Commission (${userCommRate}% · ${rawGame.name})`,
+                0,
+                totalUserComm
+            );
+        }
+
         result = created;
     });
     return result;
@@ -2211,9 +2591,10 @@ function deleteNumberLimit(id) {
 
 function resetAllGames() {
     try {
+        const { activeCycleKey } = getActiveCycleWindow();
         runInTransaction(() => {
             db.prepare("UPDATE games SET winningNumber = NULL, payoutsApproved = 0, isManuallyClosed = 0, drawStatus = 'PENDING'").run();
-            db.prepare('DELETE FROM bets').run();
+            db.prepare('DELETE FROM bets WHERE cycleKey = ?').run(activeCycleKey);
         });
         console.log('[DB] Market reset for new daily window.');
     } catch (e) {
@@ -2223,17 +2604,17 @@ function resetAllGames() {
 
 function ensureCurrentMarketCycle() {
     if (!db || !isSchemaValid()) return false;
-    const activeCycleKey = getCycleKey('18:00');
+    const activeCycleKey = getActiveCycleWindow().activeCycleKey;
     const row = db.prepare("SELECT value FROM system_meta WHERE key = 'current_cycle_key'").get();
 
     if (!row) {
-        // Initialize cycle tracking; if latest audit/settlement belongs to a prior cycle while games still have winningNumber, reset once
+        // Initialize cycle tracking; if latest audit/settlement belongs to a prior cycle while games still have winningNumber, reset games (preserve historical bets by cycleKey)
         const latestAudit = db.prepare('SELECT cycleKey FROM draw_audits ORDER BY generatedAt DESC LIMIT 1').get();
         const hasStaleResults = db.prepare("SELECT 1 FROM games WHERE winningNumber IS NOT NULL OR payoutsApproved = 1 OR drawStatus != 'PENDING' LIMIT 1").get();
         runInTransaction(() => {
             if (hasStaleResults && latestAudit && latestAudit.cycleKey !== activeCycleKey) {
                 db.prepare("UPDATE games SET winningNumber = NULL, payoutsApproved = 0, isManuallyClosed = 0, drawStatus = 'PENDING'").run();
-                db.prepare('DELETE FROM bets').run();
+                db.prepare("UPDATE bets SET cycleKey = ? WHERE cycleKey IS NULL").run(latestAudit.cycleKey);
                 console.log(`[DB] Market reset on cycle sync (${latestAudit.cycleKey} -> ${activeCycleKey}).`);
             }
             db.prepare("INSERT OR REPLACE INTO system_meta (key, value) VALUES ('current_cycle_key', ?)").run(activeCycleKey);
@@ -2244,10 +2625,10 @@ function ensureCurrentMarketCycle() {
     if (row.value !== activeCycleKey) {
         runInTransaction(() => {
             db.prepare("UPDATE games SET winningNumber = NULL, payoutsApproved = 0, isManuallyClosed = 0, drawStatus = 'PENDING'").run();
-            db.prepare('DELETE FROM bets').run();
+            db.prepare("UPDATE bets SET cycleKey = ? WHERE cycleKey IS NULL").run(row.value);
             db.prepare("INSERT OR REPLACE INTO system_meta (key, value) VALUES ('current_cycle_key', ?)").run(activeCycleKey);
         });
-        console.log(`[DB] Scheduled Market Reset (${row.value} -> ${activeCycleKey}) complete.`);
+        console.log(`[DB] Scheduled Market Reset (${row.value} -> ${activeCycleKey}) complete. Historical bets & ledgers archived by date.`);
         return true;
     }
     return false;
@@ -2256,8 +2637,10 @@ function ensureCurrentMarketCycle() {
 module.exports = {
     connect,
     isSchemaValid,
+    getActiveCycleWindow,
     findAccountById,
     findAccountForLogin,
+    getAccountLedgerEntries,
     updatePassword,
     getAllFromTable,
     runInTransaction,
@@ -2287,6 +2670,7 @@ module.exports = {
     reopenMarketManually,
     findBetsByDealerId,
     findBetsByGameId,
+    getBetsByDate,
     toggleGameVisibility,
     getFinancialSummary,
     getSecondWalletReport,

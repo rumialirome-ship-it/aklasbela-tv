@@ -1,5 +1,5 @@
 
-import React, { useState, useMemo, useEffect } from 'react';
+import React, { useState, useMemo, useEffect, useRef, useCallback } from 'react';
 import {
     Dealer, User, Game, LedgerEntry, Bet, SubGameType, NumberLimit,
     SecondWalletReport, SecondWalletTransaction, GameSettlement, PayoutRecord, DrawAudit
@@ -27,11 +27,24 @@ const StatCard: React.FC<{ title: string; value: string | number; color: string;
     </div>
 );
 
-const toLocalDateString = (d: Date) => {
+const toLocalDateString = (d: Date = new Date()) => {
     const y = d.getFullYear();
     const m = String(d.getMonth() + 1).padStart(2, '0');
     const day = String(d.getDate()).padStart(2, '0');
     return `${y}-${m}-${day}`;
+};
+
+const getTodayDateString = () => toLocalDateString(new Date());
+
+const buildDateQuery = (dateStr: string) => {
+    const [y, m, d] = dateStr.split('-').map(Number);
+    const start = new Date(y, m - 1, d, 0, 0, 0, 0);
+    const end = new Date(y, m - 1, d, 23, 59, 59, 999);
+    return new URLSearchParams({
+        date: dateStr,
+        startIso: start.toISOString(),
+        endIso: end.toISOString()
+    }).toString();
 };
 
 const ADMIN_MODAL_TITLE_CLASSES: Record<string, string> = {
@@ -98,17 +111,42 @@ const AdminPanel: React.FC<any> = ({
 
     const { fetchWithAuth } = useAuth();
 
+    // Daily cycle vs On-Demand Archive Date Filters (empty = current daily cycle only)
+    const [summaryDate, setSummaryDate] = useState('');
+    const [secondWalletDate, setSecondWalletDate] = useState('');
+    const [stakeDate, setStakeDate] = useState('');
+    const [isLoadingSummary, setIsLoadingSummary] = useState(false);
+    const [isLoadingSecondReport, setIsLoadingSecondReport] = useState(false);
+    const [isLoadingStakes, setIsLoadingStakes] = useState(false);
+
     // Bet Search State
     const [betSearch, setBetSearch] = useState('');
     const [betDateFilter, setBetDateFilter] = useState('');
+    const [archiveBets, setArchiveBets] = useState<Bet[] | null>(null);
+    const [isLoadingArchiveBets, setIsLoadingArchiveBets] = useState(false);
 
-    const refreshAnalyticalData = async (alsoRefreshCore = false) => {
+    // Account Ledger Trace Archive State
+    const [ledgerDate, setLedgerDate] = useState('');
+    const [archiveAccountLedger, setArchiveAccountLedger] = useState<LedgerEntry[] | null>(null);
+    const [isLoadingAccountLedger, setIsLoadingAccountLedger] = useState(false);
+
+    const summaryDateRef = useRef(summaryDate);
+    const secondWalletDateRef = useRef(secondWalletDate);
+    const stakeDateRef = useRef(stakeDate);
+    summaryDateRef.current = summaryDate;
+    secondWalletDateRef.current = secondWalletDate;
+    stakeDateRef.current = stakeDate;
+
+    const refreshAnalyticalData = useCallback(async (alsoRefreshCore = false) => {
         try {
+            const sumUrl = summaryDateRef.current ? `/api/admin/summary?${buildDateQuery(summaryDateRef.current)}` : '/api/admin/summary';
+            const stakeUrl = stakeDateRef.current ? `/api/admin/number-summary?${buildDateQuery(stakeDateRef.current)}` : '/api/admin/number-summary';
+            const swUrl = secondWalletDateRef.current ? `/api/admin/second-wallet/report?${buildDateQuery(secondWalletDateRef.current)}` : '/api/admin/second-wallet/report';
             const [sumRes, stakeRes, limitsRes, swRes] = await Promise.all([
-                fetchWithAuth('/api/admin/summary'),
-                fetchWithAuth('/api/admin/number-summary'),
+                fetchWithAuth(sumUrl),
+                fetchWithAuth(stakeUrl),
                 fetchWithAuth('/api/admin/limits'),
-                fetchWithAuth('/api/admin/second-wallet/report')
+                fetchWithAuth(swUrl)
             ]);
             if (sumRes.ok) setSummary(await sumRes.json());
             if (stakeRes.ok) setStakeSummary(await stakeRes.json());
@@ -119,13 +157,122 @@ const AdminPanel: React.FC<any> = ({
             if (swRes.ok) setSecondWalletReport(await swRes.json());
             if (alsoRefreshCore && onRefreshData) await onRefreshData();
         } catch (e) {}
-    };
+    }, [fetchWithAuth, onRefreshData]);
 
     useEffect(() => {
         refreshAnalyticalData(false);
         const interval = setInterval(() => refreshAnalyticalData(false), 8000);
         return () => clearInterval(interval);
-    }, [fetchWithAuth]);
+    }, [refreshAnalyticalData]);
+
+    useEffect(() => {
+        let cancelled = false;
+        const load = async () => {
+            setIsLoadingSummary(true);
+            try {
+                const url = summaryDate ? `/api/admin/summary?${buildDateQuery(summaryDate)}` : '/api/admin/summary';
+                const res = await fetchWithAuth(url);
+                if (!cancelled && res.ok) setSummary(await res.json());
+            } catch (e) {} finally {
+                if (!cancelled) setIsLoadingSummary(false);
+            }
+        };
+        load();
+        return () => { cancelled = true; };
+    }, [summaryDate, fetchWithAuth]);
+
+    useEffect(() => {
+        let cancelled = false;
+        const load = async () => {
+            setIsLoadingSecondReport(true);
+            try {
+                const url = secondWalletDate ? `/api/admin/second-wallet/report?${buildDateQuery(secondWalletDate)}` : '/api/admin/second-wallet/report';
+                const res = await fetchWithAuth(url);
+                if (!cancelled && res.ok) setSecondWalletReport(await res.json());
+            } catch (e) {} finally {
+                if (!cancelled) setIsLoadingSecondReport(false);
+            }
+        };
+        load();
+        return () => { cancelled = true; };
+    }, [secondWalletDate, fetchWithAuth]);
+
+    useEffect(() => {
+        let cancelled = false;
+        const load = async () => {
+            setIsLoadingStakes(true);
+            try {
+                const url = stakeDate ? `/api/admin/number-summary?${buildDateQuery(stakeDate)}` : '/api/admin/number-summary';
+                const res = await fetchWithAuth(url);
+                if (!cancelled && res.ok) setStakeSummary(await res.json());
+            } catch (e) {} finally {
+                if (!cancelled) setIsLoadingStakes(false);
+            }
+        };
+        load();
+        return () => { cancelled = true; };
+    }, [stakeDate, fetchWithAuth]);
+
+    useEffect(() => {
+        let cancelled = false;
+        if (!betDateFilter) {
+            setArchiveBets(null);
+            setIsLoadingArchiveBets(false);
+            return;
+        }
+        const load = async () => {
+            setIsLoadingArchiveBets(true);
+            try {
+                const res = await fetchWithAuth(`/api/admin/bets?${buildDateQuery(betDateFilter)}`);
+                const data = await res.json();
+                if (!cancelled) {
+                    setArchiveBets((data.bets || []).map((b: any) => ({ ...b, timestamp: new Date(b.timestamp) })));
+                }
+            } catch (e) {
+                if (!cancelled) setArchiveBets([]);
+            } finally {
+                if (!cancelled) setIsLoadingArchiveBets(false);
+            }
+        };
+        load();
+        return () => { cancelled = true; };
+    }, [betDateFilter, fetchWithAuth]);
+
+    useEffect(() => {
+        setLedgerDate('');
+        setArchiveAccountLedger(null);
+        setIsLoadingAccountLedger(false);
+    }, [viewingLedger?.id, viewingLedger?.type]);
+
+    useEffect(() => {
+        let cancelled = false;
+        if (!viewingLedger || !ledgerDate) {
+            setArchiveAccountLedger(null);
+            setIsLoadingAccountLedger(false);
+            return;
+        }
+        const load = async () => {
+            setIsLoadingAccountLedger(true);
+            try {
+                const q = buildDateQuery(ledgerDate);
+                const accountType = viewingLedger.type || 'dealer';
+                const url = accountType === 'admin'
+                    ? `/api/admin/ledger?${q}`
+                    : `/api/admin/accounts/${encodeURIComponent(accountType)}/${encodeURIComponent(viewingLedger.id)}/ledger?${q}`;
+                const res = await fetchWithAuth(url);
+                const data = await res.json();
+                if (!cancelled) {
+                    setArchiveAccountLedger((data.entries || []).map((e: any) => ({ ...e, timestamp: new Date(e.timestamp) })));
+                }
+            } catch (e) {
+                if (!cancelled) setArchiveAccountLedger([]);
+            } finally {
+                if (!cancelled) setIsLoadingAccountLedger(false);
+            }
+        };
+        load();
+        return () => { cancelled = true; };
+    }, [viewingLedger, ledgerDate, fetchWithAuth]);
 
     const handleRunAutoDraw = async (game: Game) => {
         if (!runAutoDraw) return;
@@ -260,23 +407,20 @@ const AdminPanel: React.FC<any> = ({
     };
 
     const filteredBets = useMemo(() => {
-        if (!bets) return [];
-        return [...bets].reverse().filter(b => {
+        const source = betDateFilter ? (archiveBets || []) : (bets || []);
+        return [...source].reverse().filter(b => {
             const user = users.find((u: User) => u.id === b.userId);
             const dealer = dealers.find((d: Dealer) => d.id === b.dealerId);
             const game = games.find((g: Game) => g.id === b.gameId);
             const search = betSearch.toLowerCase();
-            const matchesSearch = 
-                !search || 
-                user?.name.toLowerCase().includes(search) || 
-                dealer?.name.toLowerCase().includes(search) || 
-                game?.name.toLowerCase().includes(search) || 
+            return !search ||
+                user?.name.toLowerCase().includes(search) ||
+                dealer?.name.toLowerCase().includes(search) ||
+                game?.name.toLowerCase().includes(search) ||
                 b.userId.toLowerCase().includes(search) ||
                 b.numbers.some((n: string) => n.includes(search));
-            const matchesDate = !betDateFilter || toLocalDateString(new Date(b.timestamp)) === betDateFilter;
-            return matchesSearch && matchesDate;
         });
-    }, [bets, users, dealers, games, betSearch, betDateFilter]);
+    }, [bets, archiveBets, users, dealers, games, betSearch, betDateFilter]);
 
     const filteredSecondTransactions = useMemo(() => {
         const list = secondWalletReport?.transactions || [];
@@ -316,6 +460,8 @@ const AdminPanel: React.FC<any> = ({
     const secondWalletBalance = secondWalletReport?.secondWalletBalance ?? admin?.secondWallet ?? summary?.totals?.secondWallet ?? 0;
     const reservedUnsettledPool = secondWalletReport?.reservedUnsettledPool ?? admin?.reservedUnsettledPool ?? summary?.totals?.reservedUnsettledPool ?? 0;
     const transferableBalance = secondWalletReport?.transferableBalance ?? admin?.transferableSecondWallet ?? summary?.totals?.transferableBalance ?? 0;
+    const carryoverPool = secondWalletReport?.carryoverPool ?? transferableBalance;
+    const totalCollectionToday = summary?.totals?.totalPlayedAmount ?? summary?.totals?.totalStake ?? admin?.totalCollectionToday ?? 0;
 
     return (
         <div className="p-4 sm:p-8 max-w-7xl mx-auto min-h-screen">
@@ -339,8 +485,42 @@ const AdminPanel: React.FC<any> = ({
 
             {activeTab === 'dashboard' && summary && (
                 <div className="animate-fade-in space-y-8">
+                    <div className="bg-slate-900/60 border border-white/5 rounded-2xl p-4 flex flex-wrap items-center justify-between gap-4">
+                        <div className="flex items-center gap-3">
+                            <span className={`px-3 py-1 rounded-full text-[9px] font-black uppercase tracking-widest border ${
+                                summaryDate
+                                    ? 'bg-sky-500/10 text-sky-400 border-sky-500/20'
+                                    : 'bg-emerald-500/10 text-emerald-400 border-emerald-500/20'
+                            }`}>
+                                {summaryDate ? `Archive: ${summaryDate}` : 'Current Daily Cycle'}
+                            </span>
+                            {isLoadingSummary && (
+                                <span className="text-[10px] font-mono text-amber-400 animate-pulse">Loading summary...</span>
+                            )}
+                        </div>
+                        <div className="flex flex-wrap items-center gap-2">
+                            <input
+                                type="date"
+                                max={getTodayDateString()}
+                                value={summaryDate}
+                                onChange={e => setSummaryDate(e.target.value)}
+                                className="bg-slate-950 border border-white/10 rounded-xl px-3 py-2 text-xs text-white focus:outline-none focus:border-red-500/50"
+                                aria-label="Filter financial summary by date"
+                            />
+                            {summaryDate && (
+                                <button
+                                    type="button"
+                                    onClick={() => setSummaryDate('')}
+                                    className="px-4 py-2 rounded-xl bg-slate-800 hover:bg-slate-700 text-white text-[10px] font-black uppercase tracking-widest"
+                                >
+                                    Current Cycle
+                                </button>
+                            )}
+                        </div>
+                    </div>
+
                     <div className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-4 gap-6">
-                        <StatCard title="Total Collection" value={`PKR ${summary.totals.totalStake.toLocaleString()}`} color="text-white" icon={Icons.chartBar} />
+                        <StatCard title="Total Collection" value={`PKR ${totalCollectionToday.toLocaleString()}`} color="text-white" icon={Icons.chartBar} />
                         <StatCard title="Winner Payouts (90%)" value={`PKR ${summary.totals.totalPayouts.toLocaleString()}`} color="text-emerald-500" icon={Icons.checkCircle} />
                         <StatCard title="Commission (10%)" value={`PKR ${summary.totals.totalCommissions.toLocaleString()}`} color="text-amber-500" icon={Icons.userGroup} />
                         <StatCard title="Net Retained" value={`PKR ${summary.totals.netProfit.toLocaleString()}`} color="text-red-500" icon={Icons.wallet} />
@@ -375,12 +555,13 @@ const AdminPanel: React.FC<any> = ({
                                 </div>
                                 <div className="flex flex-wrap gap-x-6 gap-y-1 text-[10px] font-mono text-slate-400">
                                     <span>Reserved (Open/Unsettled): <strong className="text-sky-400">PKR {reservedUnsettledPool.toLocaleString(undefined, { minimumFractionDigits: 2, maximumFractionDigits: 2 })}</strong></span>
-                                    <span>Settled Transferable: <strong className="text-emerald-400">PKR {transferableBalance.toLocaleString(undefined, { minimumFractionDigits: 2, maximumFractionDigits: 2 })}</strong></span>
+                                    <span>Carryover / Transferable: <strong className="text-emerald-400">PKR {carryoverPool.toLocaleString(undefined, { minimumFractionDigits: 2, maximumFractionDigits: 2 })}</strong></span>
                                     <span>Main Admin Wallet: <strong className="text-white">PKR {(admin?.wallet ?? 0).toLocaleString(undefined, { minimumFractionDigits: 2, maximumFractionDigits: 2 })}</strong></span>
+                                    <span>Total Collection: <strong className="text-sky-300">PKR {totalCollectionToday.toLocaleString(undefined, { minimumFractionDigits: 2, maximumFractionDigits: 2 })}</strong></span>
                                 </div>
                             </div>
 
-                            <div className="flex flex-col sm:flex-row items-stretch sm:items-center gap-3">
+                            <div className="flex flex-col sm:flex-row flex-wrap items-stretch sm:items-center gap-3">
                                 <form onSubmit={handleSecondWalletTransfer} className="flex items-center gap-2">
                                     <input
                                         type="number"
@@ -408,6 +589,13 @@ const AdminPanel: React.FC<any> = ({
                                 </form>
                                 <button
                                     type="button"
+                                    onClick={() => setViewingLedger({ id: admin?.id || 'Guru', name: admin?.name || 'Main Admin', type: 'admin', ledger: admin?.ledger || [] })}
+                                    className="px-4 py-3 rounded-xl bg-slate-950/80 border border-white/10 hover:border-white/30 text-white text-[10px] font-black uppercase tracking-widest transition-all"
+                                >
+                                    Main Ledger
+                                </button>
+                                <button
+                                    type="button"
                                     onClick={() => setActiveTab('secondWallet')}
                                     className="px-5 py-3 rounded-xl bg-slate-950/80 border border-amber-500/30 hover:border-amber-400 text-amber-400 text-[10px] font-black uppercase tracking-widest transition-all"
                                 >
@@ -424,7 +612,9 @@ const AdminPanel: React.FC<any> = ({
 
                     <div className="bg-slate-900/40 rounded-[2.5rem] border border-white/5 overflow-hidden">
                         <div className="p-8 border-b border-white/5">
-                            <h3 className="text-sm font-black text-slate-400 uppercase tracking-widest">Global Market Performance (Current Cycle)</h3>
+                            <h3 className="text-sm font-black text-slate-400 uppercase tracking-widest">
+                                {summaryDate ? `Market Performance (${summaryDate})` : 'Global Market Performance (Current Cycle)'}
+                            </h3>
                         </div>
                         <div className="overflow-x-auto no-scrollbar">
                             <table className="w-full text-left">
@@ -452,7 +642,7 @@ const AdminPanel: React.FC<any> = ({
                                         </tr>
                                     ))}
                                     {summary.games.length === 0 && (
-                                        <tr><td colSpan={7} className="p-12 text-center text-slate-600 uppercase tracking-widest">No settled markets in the current cycle yet</td></tr>
+                                        <tr><td colSpan={7} className="p-12 text-center text-slate-600 uppercase tracking-widest">{summaryDate ? `No settled markets recorded on ${summaryDate}` : 'No settled markets in the current cycle yet'}</td></tr>
                                     )}
                                 </tbody>
                             </table>
@@ -463,11 +653,50 @@ const AdminPanel: React.FC<any> = ({
 
             {activeTab === 'secondWallet' && (
                 <div className="animate-fade-in space-y-8">
+                    <div className="bg-slate-900/60 border border-white/5 rounded-2xl p-4 flex flex-wrap items-center justify-between gap-4">
+                        <div className="flex flex-wrap items-center gap-3">
+                            <span className={`px-3 py-1 rounded-full text-[9px] font-black uppercase tracking-widest border ${
+                                secondWalletDate
+                                    ? 'bg-sky-500/10 text-sky-400 border-sky-500/20'
+                                    : 'bg-emerald-500/10 text-emerald-400 border-emerald-500/20'
+                            }`}>
+                                {secondWalletDate ? `Archive: ${secondWalletDate}` : 'Current Daily Cycle'}
+                            </span>
+                            {isLoadingSecondReport && (
+                                <span className="text-[10px] font-mono text-amber-400 animate-pulse">Loading date records...</span>
+                            )}
+                            {secondWalletReport?.allTimeTotals && (
+                                <span className="text-[10px] font-mono text-slate-400">
+                                    All-Time Settled: <strong className="text-white">PKR {secondWalletReport.allTimeTotals.totalCollected.toLocaleString()}</strong> · Comm: <strong className="text-amber-400">PKR {secondWalletReport.allTimeTotals.totalCommission.toLocaleString()}</strong>
+                                </span>
+                            )}
+                        </div>
+                        <div className="flex flex-wrap items-center gap-2">
+                            <input
+                                type="date"
+                                max={getTodayDateString()}
+                                value={secondWalletDate}
+                                onChange={e => setSecondWalletDate(e.target.value)}
+                                className="bg-slate-950 border border-white/10 rounded-xl px-3 py-2 text-xs text-white focus:outline-none focus:border-amber-500/50"
+                                aria-label="Filter second wallet records by date"
+                            />
+                            {secondWalletDate && (
+                                <button
+                                    type="button"
+                                    onClick={() => setSecondWalletDate('')}
+                                    className="px-4 py-2 rounded-xl bg-slate-800 hover:bg-slate-700 text-white text-[10px] font-black uppercase tracking-widest"
+                                >
+                                    Current Cycle
+                                </button>
+                            )}
+                        </div>
+                    </div>
+
                     <div className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-4 gap-6">
                         <StatCard title="2nd Wallet Balance" value={`PKR ${secondWalletBalance.toLocaleString()}`} color="text-amber-400" icon={Icons.wallet} />
-                        <StatCard title="Total Collected (Settled)" value={`PKR ${(secondWalletReport?.totals.totalCollected ?? 0).toLocaleString()}`} color="text-white" icon={Icons.chartBar} />
-                        <StatCard title="10% Commission Retained" value={`PKR ${(secondWalletReport?.totals.totalCommission ?? 0).toLocaleString()}`} color="text-amber-500" icon={Icons.star} />
-                        <StatCard title="90% Winner Payouts" value={`PKR ${(secondWalletReport?.totals.totalPaidOut ?? 0).toLocaleString()}`} color="text-emerald-400" icon={Icons.checkCircle} />
+                        <StatCard title={secondWalletDate ? `Collected (${secondWalletDate})` : "Cycle Collected (Settled)"} value={`PKR ${(secondWalletReport?.totals.totalCollected ?? 0).toLocaleString()}`} color="text-white" icon={Icons.chartBar} />
+                        <StatCard title={secondWalletDate ? `10% Comm (${secondWalletDate})` : "Cycle 10% Commission"} value={`PKR ${(secondWalletReport?.totals.totalCommission ?? 0).toLocaleString()}`} color="text-amber-500" icon={Icons.star} />
+                        <StatCard title={secondWalletDate ? `90% Payouts (${secondWalletDate})` : "Cycle 90% Payouts"} value={`PKR ${(secondWalletReport?.totals.totalPaidOut ?? 0).toLocaleString()}`} color="text-emerald-400" icon={Icons.checkCircle} />
                     </div>
 
                     {/* Transfer & Safeguard Strip */}
@@ -476,8 +705,11 @@ const AdminPanel: React.FC<any> = ({
                             <p className="text-[10px] font-black text-amber-400 uppercase tracking-widest">Game Collection &amp; Commission Wallet Controls</p>
                             <div className="flex flex-wrap gap-x-6 gap-y-1 text-xs font-mono text-slate-300">
                                 <span>Reserved for Active Games: <strong className="text-sky-400">PKR {reservedUnsettledPool.toLocaleString()}</strong></span>
-                                <span>Available to Transfer: <strong className="text-emerald-400">PKR {transferableBalance.toLocaleString()}</strong></span>
+                                <span>Carryover / Transferable Pool: <strong className="text-emerald-400">PKR {carryoverPool.toLocaleString()}</strong></span>
                                 <span>Unclaimed (No Winners): <strong className="text-purple-400">PKR {(secondWalletReport?.totals.totalUnclaimedRetained ?? 0).toLocaleString()}</strong></span>
+                                {(secondWalletReport?.totals.totalCarryoverUsed ?? 0) > 0 && (
+                                    <span>Carryover Used: <strong className="text-amber-300">PKR {(secondWalletReport?.totals.totalCarryoverUsed ?? 0).toLocaleString()}</strong></span>
+                                )}
                                 {(secondWalletReport?.totals.totalRefunded ?? 0) > 0 && (
                                     <span>No-Result Refunded: <strong className="text-sky-300">PKR {(secondWalletReport?.totals.totalRefunded ?? 0).toLocaleString()}</strong></span>
                                 )}
@@ -577,56 +809,60 @@ const AdminPanel: React.FC<any> = ({
                     {/* 1. GAME-WISE COLLECTION REPORT */}
                     {secondReportSubTab === 'collections' && (
                         <div className="space-y-8">
-                            <div className="bg-slate-900/40 rounded-[2.5rem] border border-white/5 overflow-hidden">
-                                <div className="p-6 sm:p-8 border-b border-white/5 flex justify-between items-center">
-                                    <h3 className="text-sm font-black text-white uppercase tracking-widest">Live Cycle — Game-Wise Collections</h3>
-                                    <span className="text-[10px] font-mono text-slate-400">Auto-synced to 2nd Wallet on every ticket</span>
-                                </div>
-                                <div className="overflow-x-auto no-scrollbar">
-                                    <table className="w-full text-left">
-                                        <thead className="bg-white/5">
-                                            <tr>
-                                                <th className="p-5 text-[9px] font-black text-slate-500 uppercase tracking-widest">Game</th>
-                                                <th className="p-5 text-[9px] font-black text-slate-500 uppercase tracking-widest">Draw</th>
-                                                <th className="p-5 text-[9px] font-black text-slate-500 uppercase tracking-widest">Status</th>
-                                                <th className="p-5 text-[9px] font-black text-slate-500 uppercase tracking-widest text-right">Bets</th>
-                                                <th className="p-5 text-[9px] font-black text-slate-500 uppercase tracking-widest text-right">Collected (100%)</th>
-                                                <th className="p-5 text-[9px] font-black text-slate-500 uppercase tracking-widest text-right">10% Comm</th>
-                                                <th className="p-5 text-[9px] font-black text-slate-500 uppercase tracking-widest text-right">90% Pool</th>
-                                            </tr>
-                                        </thead>
-                                        <tbody className="divide-y divide-white/5 font-mono text-xs">
-                                            {(secondWalletReport?.activeGameCollections || [])
-                                                .filter(r => reportGameFilter === 'ALL' || r.gameName === reportGameFilter)
-                                                .map(row => (
-                                                <tr key={row.gameId} className="hover:bg-white/[0.02]">
-                                                    <td className="p-5 text-white font-black uppercase tracking-widest">{row.gameName}</td>
-                                                    <td className="p-5 text-slate-400">{formatTime12h(row.drawTime)}</td>
-                                                    <td className="p-5">
-                                                        {row.drawStatus === 'NO_RESULT_REFUNDED' ? (
-                                                            <span className="px-2.5 py-1 rounded-full bg-sky-500/10 border border-sky-500/20 text-sky-400 text-[9px] font-black uppercase">NO RESULT · REFUNDED</span>
-                                                        ) : row.payoutsApproved ? (
-                                                            <span className="px-2.5 py-1 rounded-full bg-emerald-500/10 border border-emerald-500/20 text-emerald-400 text-[9px] font-black uppercase">SETTLED #{row.winningNumber}</span>
-                                                        ) : row.isMarketOpen ? (
-                                                            <span className="px-2.5 py-1 rounded-full bg-amber-500/10 border border-amber-500/20 text-amber-400 text-[9px] font-black uppercase">OPEN</span>
-                                                        ) : (
-                                                            <span className="px-2.5 py-1 rounded-full bg-sky-500/10 border border-sky-500/20 text-sky-400 text-[9px] font-black uppercase">CLOSED</span>
-                                                        )}
-                                                    </td>
-                                                    <td className="p-5 text-right text-slate-300">{row.betsCount}</td>
-                                                    <td className="p-5 text-right text-white font-bold">PKR {row.totalCollection.toLocaleString()}</td>
-                                                    <td className="p-5 text-right text-amber-400">PKR {row.projectedCommission.toLocaleString()}</td>
-                                                    <td className="p-5 text-right text-emerald-400">PKR {row.projectedWinnerPool.toLocaleString()}</td>
+                            {!secondWalletDate && (
+                                <div className="bg-slate-900/40 rounded-[2.5rem] border border-white/5 overflow-hidden">
+                                    <div className="p-6 sm:p-8 border-b border-white/5 flex justify-between items-center">
+                                        <h3 className="text-sm font-black text-white uppercase tracking-widest">Live Cycle — Game-Wise Collections</h3>
+                                        <span className="text-[10px] font-mono text-slate-400">Auto-synced to 2nd Wallet on every ticket</span>
+                                    </div>
+                                    <div className="overflow-x-auto no-scrollbar">
+                                        <table className="w-full text-left">
+                                            <thead className="bg-white/5">
+                                                <tr>
+                                                    <th className="p-5 text-[9px] font-black text-slate-500 uppercase tracking-widest">Game</th>
+                                                    <th className="p-5 text-[9px] font-black text-slate-500 uppercase tracking-widest">Draw</th>
+                                                    <th className="p-5 text-[9px] font-black text-slate-500 uppercase tracking-widest">Status</th>
+                                                    <th className="p-5 text-[9px] font-black text-slate-500 uppercase tracking-widest text-right">Bets</th>
+                                                    <th className="p-5 text-[9px] font-black text-slate-500 uppercase tracking-widest text-right">Collected (100%)</th>
+                                                    <th className="p-5 text-[9px] font-black text-slate-500 uppercase tracking-widest text-right">10% Comm</th>
+                                                    <th className="p-5 text-[9px] font-black text-slate-500 uppercase tracking-widest text-right">90% Pool</th>
                                                 </tr>
-                                            ))}
-                                        </tbody>
-                                    </table>
+                                            </thead>
+                                            <tbody className="divide-y divide-white/5 font-mono text-xs">
+                                                {(secondWalletReport?.activeGameCollections || [])
+                                                    .filter(r => reportGameFilter === 'ALL' || r.gameName === reportGameFilter)
+                                                    .map(row => (
+                                                    <tr key={row.gameId} className="hover:bg-white/[0.02]">
+                                                        <td className="p-5 text-white font-black uppercase tracking-widest">{row.gameName}</td>
+                                                        <td className="p-5 text-slate-400">{formatTime12h(row.drawTime)}</td>
+                                                        <td className="p-5">
+                                                            {row.drawStatus === 'NO_RESULT_REFUNDED' ? (
+                                                                <span className="px-2.5 py-1 rounded-full bg-sky-500/10 border border-sky-500/20 text-sky-400 text-[9px] font-black uppercase">NO RESULT · REFUNDED</span>
+                                                            ) : row.payoutsApproved ? (
+                                                                <span className="px-2.5 py-1 rounded-full bg-emerald-500/10 border border-emerald-500/20 text-emerald-400 text-[9px] font-black uppercase">SETTLED #{row.winningNumber}</span>
+                                                            ) : row.isMarketOpen ? (
+                                                                <span className="px-2.5 py-1 rounded-full bg-amber-500/10 border border-amber-500/20 text-amber-400 text-[9px] font-black uppercase">OPEN</span>
+                                                            ) : (
+                                                                <span className="px-2.5 py-1 rounded-full bg-sky-500/10 border border-sky-500/20 text-sky-400 text-[9px] font-black uppercase">CLOSED</span>
+                                                            )}
+                                                        </td>
+                                                        <td className="p-5 text-right text-slate-300">{row.betsCount}</td>
+                                                        <td className="p-5 text-right text-white font-bold">PKR {row.totalCollection.toLocaleString()}</td>
+                                                        <td className="p-5 text-right text-amber-400">PKR {row.projectedCommission.toLocaleString()}</td>
+                                                        <td className="p-5 text-right text-emerald-400">PKR {row.projectedWinnerPool.toLocaleString()}</td>
+                                                    </tr>
+                                                ))}
+                                            </tbody>
+                                        </table>
+                                    </div>
                                 </div>
-                            </div>
+                            )}
 
                             <div className="bg-slate-900/40 rounded-[2.5rem] border border-white/5 overflow-hidden">
                                 <div className="p-6 sm:p-8 border-b border-white/5">
-                                    <h3 className="text-sm font-black text-slate-400 uppercase tracking-widest">Historical Settlement &amp; Collection Archive</h3>
+                                    <h3 className="text-sm font-black text-slate-400 uppercase tracking-widest">
+                                        {secondWalletDate ? `Settlement & Collection Records (${secondWalletDate})` : 'Current Cycle Settlement & Collection Records'}
+                                    </h3>
                                 </div>
                                 <div className="overflow-x-auto no-scrollbar">
                                     <table className="w-full text-left">
@@ -659,7 +895,14 @@ const AdminPanel: React.FC<any> = ({
                                                     <td className="p-5 text-right text-emerald-400">
                                                         {s.status === 'NO_RESULT_REFUNDED'
                                                             ? `Refunded PKR ${(s.refundedAmount ?? s.totalCollection).toLocaleString()}`
-                                                            : `PKR ${s.totalPaidOut.toLocaleString()}`}
+                                                            : (
+                                                                <span>
+                                                                    PKR {s.totalPaidOut.toLocaleString()}
+                                                                    {(s.carryoverUsed ?? 0) > 0 && (
+                                                                        <span className="block text-[9px] text-amber-300">+PKR {(s.carryoverUsed ?? 0).toLocaleString()} carryover</span>
+                                                                    )}
+                                                                </span>
+                                                            )}
                                                     </td>
                                                     <td className="p-5 text-right text-sky-400">PKR {s.unclaimedRetained.toLocaleString()}</td>
                                                     <td className="p-5 text-right text-slate-300">{s.winnersCount}</td>
@@ -882,7 +1125,7 @@ const AdminPanel: React.FC<any> = ({
                                             {audit.candidateDigest && (
                                                 <div className="grid grid-cols-2 sm:grid-cols-5 gap-2 text-[10px] font-mono bg-slate-900/40 p-3 rounded-xl border border-white/5">
                                                     <div><span className="text-slate-500 block">2nd Wallet Bal</span><strong className="text-amber-300">PKR {(audit.secondWalletBalance ?? 0).toLocaleString()}</strong></div>
-                                                    <div><span className="text-slate-500 block">90% Cap Pool</span><strong className="text-sky-300">PKR {(audit.availablePayoutPool ?? 0).toLocaleString()}</strong></div>
+                                                    <div><span className="text-slate-500 block">Available Pool (90% + Carryover)</span><strong className="text-sky-300">PKR {(audit.availablePayoutPool ?? 0).toLocaleString()}</strong></div>
                                                     <div><span className="text-slate-500 block">Solvent Numbers</span><strong className="text-sky-300">{audit.solventCandidatesCount ?? audit.eligibleCandidatesCount ?? 0} / {audit.totalCandidatesCount ?? 0}</strong></div>
                                                     <div><span className="text-slate-500 block">Max-Winner Fair Pool</span><strong className="text-emerald-300">{audit.eligibleCandidatesCount ?? 0} ({audit.maxEligibleClients ?? 0} clients)</strong></div>
                                                     <div><span className="text-slate-500 block">Selected Req Payout</span><strong className="text-white">PKR {(audit.selectedRequiredPayout ?? 0).toLocaleString()}</strong></div>
@@ -922,22 +1165,42 @@ const AdminPanel: React.FC<any> = ({
 
             {activeTab === 'live' && (
                 <div className="animate-fade-in space-y-6">
-                    <div className="flex flex-col sm:flex-row gap-4 items-center">
-                        <h3 className="text-xl font-black text-white russo uppercase tracking-tighter">Betting Search</h3>
-                        <div className="flex-1 flex gap-2 w-full">
+                    <div className="flex flex-col sm:flex-row gap-4 items-start sm:items-center">
+                        <div className="flex items-center gap-3">
+                            <h3 className="text-xl font-black text-white russo uppercase tracking-tighter">Betting Search</h3>
+                            <span className={`px-3 py-1 rounded-full text-[9px] font-black uppercase tracking-widest border ${
+                                betDateFilter
+                                    ? 'bg-sky-500/10 text-sky-400 border-sky-500/20'
+                                    : 'bg-emerald-500/10 text-emerald-400 border-emerald-500/20'
+                            }`}>
+                                {betDateFilter ? `Archive: ${betDateFilter}` : 'Current Daily Cycle'}
+                            </span>
+                        </div>
+                        <div className="flex-1 flex flex-wrap gap-2 w-full">
                             <input 
                                 type="text" 
                                 placeholder="Search by user, dealer, game, or number..." 
                                 value={betSearch}
                                 onChange={e => setBetSearch(e.target.value)}
-                                className="flex-1 bg-slate-900 border border-white/10 rounded-xl p-3 text-xs text-white focus:outline-none focus:border-red-500/50"
+                                className="flex-1 min-w-[200px] bg-slate-900 border border-white/10 rounded-xl p-3 text-xs text-white focus:outline-none focus:border-red-500/50"
                             />
                             <input 
                                 type="date" 
+                                max={getTodayDateString()}
                                 value={betDateFilter}
                                 onChange={e => setBetDateFilter(e.target.value)}
                                 className="bg-slate-900 border border-white/10 rounded-xl p-3 text-xs text-white focus:outline-none"
+                                aria-label="Filter bets by date"
                             />
+                            {betDateFilter && (
+                                <button
+                                    type="button"
+                                    onClick={() => setBetDateFilter('')}
+                                    className="px-4 py-3 rounded-xl bg-slate-800 hover:bg-slate-700 text-white text-[10px] font-black uppercase tracking-widest"
+                                >
+                                    Current Cycle
+                                </button>
+                            )}
                         </div>
                     </div>
                     <div className="bg-slate-900/40 rounded-[2.5rem] border border-white/5 overflow-hidden">
@@ -954,7 +1217,11 @@ const AdminPanel: React.FC<any> = ({
                                     </tr>
                                 </thead>
                                 <tbody className="divide-y divide-white/5 font-mono text-[10px]">
-                                    {filteredBets.slice(0, 100).map((bet: Bet) => (
+                                    {isLoadingArchiveBets ? (
+                                        <tr><td colSpan={6} className="p-20 text-center text-sky-400 font-bold uppercase tracking-widest animate-pulse">Loading bets for {betDateFilter}...</td></tr>
+                                    ) : filteredBets.length === 0 ? (
+                                        <tr><td colSpan={6} className="p-20 text-center text-slate-600 font-bold uppercase tracking-widest">{betDateFilter ? `No bets recorded on ${betDateFilter}` : 'No matching bets in current cycle'}</td></tr>
+                                    ) : filteredBets.slice(0, 200).map((bet: Bet) => (
                                         <tr key={bet.id} className="hover:bg-white/[0.02] transition-colors">
                                             <td className="p-6 text-slate-500 whitespace-nowrap">{new Date(bet.timestamp).toLocaleString([], { dateStyle: 'short', timeStyle: 'short' })}</td>
                                             <td className="p-6">
@@ -967,9 +1234,6 @@ const AdminPanel: React.FC<any> = ({
                                             <td className="p-6 text-right font-black text-white">PKR {bet.totalAmount.toLocaleString()}</td>
                                         </tr>
                                     ))}
-                                    {filteredBets.length === 0 && (
-                                        <tr><td colSpan={6} className="p-20 text-center text-slate-600 font-bold uppercase tracking-widest">No matching bets found</td></tr>
-                                    )}
                                 </tbody>
                             </table>
                         </div>
@@ -979,11 +1243,44 @@ const AdminPanel: React.FC<any> = ({
 
             {activeTab === 'stakes' && stakeSummary && (
                 <div className="animate-fade-in space-y-8">
+                    <div className="bg-slate-900/60 border border-white/5 rounded-2xl p-4 flex flex-wrap items-center justify-between gap-4">
+                        <div className="flex items-center gap-3">
+                            <span className={`px-3 py-1 rounded-full text-[9px] font-black uppercase tracking-widest border ${
+                                stakeDate
+                                    ? 'bg-sky-500/10 text-sky-400 border-sky-500/20'
+                                    : 'bg-emerald-500/10 text-emerald-400 border-emerald-500/20'
+                            }`}>
+                                {stakeDate ? `Archive: ${stakeDate}` : 'Current Daily Cycle'}
+                            </span>
+                            {isLoadingStakes && (
+                                <span className="text-[10px] font-mono text-amber-400 animate-pulse">Loading number summary...</span>
+                            )}
+                        </div>
+                        <div className="flex flex-wrap items-center gap-2">
+                            <input
+                                type="date"
+                                max={getTodayDateString()}
+                                value={stakeDate}
+                                onChange={e => setStakeDate(e.target.value)}
+                                className="bg-slate-950 border border-white/10 rounded-xl px-3 py-2 text-xs text-white focus:outline-none focus:border-red-500/50"
+                                aria-label="Filter number stakes by date"
+                            />
+                            {stakeDate && (
+                                <button
+                                    type="button"
+                                    onClick={() => setStakeDate('')}
+                                    className="px-4 py-2 rounded-xl bg-slate-800 hover:bg-slate-700 text-white text-[10px] font-black uppercase tracking-widest"
+                                >
+                                    Current Cycle
+                                </button>
+                            )}
+                        </div>
+                    </div>
                     <div className="grid grid-cols-1 lg:grid-cols-2 gap-8">
                         <div className="bg-slate-900/40 rounded-[2.5rem] border border-white/5 p-8">
                             <h4 className="text-xs font-black text-red-500 uppercase tracking-widest mb-6 flex justify-between items-center">
                                 <span>Position Volume (2-Digit)</span>
-                                <span className="text-slate-500">Live Stakes</span>
+                                <span className="text-slate-500">{stakeDate || 'Current Cycle Stakes'}</span>
                             </h4>
                             <div className="grid grid-cols-2 sm:grid-cols-5 gap-3">
                                 {stakeSummary.twoDigit.slice(0, 50).map((s: any) => (
@@ -992,6 +1289,9 @@ const AdminPanel: React.FC<any> = ({
                                         <p className="text-[9px] font-bold text-slate-500 font-mono mt-1">PKR {s.stake.toLocaleString()}</p>
                                     </div>
                                 ))}
+                                {stakeSummary.twoDigit.length === 0 && (
+                                    <p className="col-span-full text-center text-slate-600 text-xs font-mono py-8">No 2-digit bets found</p>
+                                )}
                             </div>
                         </div>
 
@@ -1005,6 +1305,9 @@ const AdminPanel: React.FC<any> = ({
                                             <p className="text-[8px] font-bold text-slate-500 mt-1">{s.stake.toLocaleString()}</p>
                                         </div>
                                     ))}
+                                    {stakeSummary.oneDigitOpen.length === 0 && (
+                                        <p className="col-span-full text-center text-slate-600 text-xs font-mono py-6">No 1-open bets found</p>
+                                    )}
                                 </div>
                             </div>
                             <div className="bg-slate-900/40 rounded-[2.5rem] border border-white/5 p-8">
@@ -1016,6 +1319,9 @@ const AdminPanel: React.FC<any> = ({
                                             <p className="text-[8px] font-bold text-slate-500 mt-1">{s.stake.toLocaleString()}</p>
                                         </div>
                                     ))}
+                                    {stakeSummary.oneDigitClose.length === 0 && (
+                                        <p className="col-span-full text-center text-slate-600 text-xs font-mono py-6">No 1-close bets found</p>
+                                    )}
                                 </div>
                             </div>
                         </div>
@@ -1075,7 +1381,7 @@ const AdminPanel: React.FC<any> = ({
                         <div>
                             <p className="text-[10px] font-black text-emerald-400 uppercase tracking-widest">Solvency-Verified CSPRNG Winner Selection Active</p>
                             <p className="text-[11px] text-slate-400 mt-0.5">
-                                Evaluates all candidate numbers against the 90% winner pool and Second Wallet balance, preserves 10% commission, and picks uniformly via CSPRNG from the tier maximizing eligible winning clients (or refunds 100% if none are solvent).
+                                Evaluates all candidate numbers against the 90% winner pool plus any remaining Second Wallet carryover balance, preserves today&apos;s 10% commission, and picks uniformly via CSPRNG from the tier maximizing eligible winning clients (or refunds 100% if none are solvent).
                             </p>
                         </div>
                         <button
@@ -1270,7 +1576,7 @@ const AdminPanel: React.FC<any> = ({
                                         <td className="p-6 text-right font-mono text-white">PKR {dealer.wallet.toLocaleString()}</td>
                                         <td className="p-6 text-right space-x-4">
                                             <button onClick={() => { setSelectedDealer(dealer); setIsFundingModalOpen(true); }} className="text-[10px] font-black text-amber-500 hover:text-white uppercase tracking-widest underline underline-offset-4">Funding</button>
-                                            <button onClick={() => setViewingLedger(dealer)} className="text-[10px] font-black text-sky-500 hover:text-white uppercase tracking-widest underline underline-offset-4">Ledger</button>
+                                            <button onClick={() => setViewingLedger({ id: dealer.id, name: dealer.name, type: 'dealer', ledger: dealer.ledger || [] })} className="text-[10px] font-black text-sky-500 hover:text-white uppercase tracking-widest underline underline-offset-4">Ledger</button>
                                             <button onClick={() => { setSelectedDealer(dealer); setIsDealerModalOpen(true); }} className="text-[10px] font-black text-red-500 hover:text-red-400 uppercase tracking-widest">Config</button>
                                         </td>
                                     </tr>
@@ -1308,7 +1614,8 @@ const AdminPanel: React.FC<any> = ({
                                             </div>
                                         </td>
                                         <td className="p-6 text-right font-mono text-white">PKR {user.wallet.toLocaleString()}</td>
-                                        <td className="p-6 text-right">
+                                        <td className="p-6 text-right space-x-4">
+                                            <button onClick={() => setViewingLedger({ id: user.id, name: user.name, type: 'user', ledger: user.ledger || [] })} className="text-[10px] font-black text-sky-500 hover:text-white uppercase tracking-widest underline underline-offset-4">Ledger</button>
                                             <button onClick={() => { setSelectedUser(user); setIsUserModalOpen(true); }} className="text-[10px] font-black text-red-500 hover:text-white uppercase tracking-widest">Edit</button>
                                         </td>
                                     </tr>
@@ -1354,66 +1661,179 @@ const AdminPanel: React.FC<any> = ({
                 />
             </Modal>
 
-            <Modal isOpen={!!viewingLedger} onClose={() => setViewingLedger(null)} title={`Dealer Ledger Trace: ${viewingLedger?.name}`} size="xl">
-                <div className="bg-slate-950/50 rounded-3xl border border-white/5 overflow-hidden">
-                    <table className="w-full text-left font-mono text-[10px]">
-                        <thead className="bg-white/5">
-                            <tr>
-                                <th className="p-4 text-slate-500 uppercase">Timestamp</th>
-                                <th className="p-4 text-slate-500 uppercase">Narration</th>
-                                <th className="p-4 text-slate-500 uppercase text-right">Debit</th>
-                                <th className="p-4 text-slate-500 uppercase text-right">Credit</th>
-                                <th className="p-4 text-slate-500 uppercase text-right">Balance</th>
-                            </tr>
-                        </thead>
-                        <tbody className="divide-y divide-white/5">
-                            {[...(viewingLedger?.ledger || [])].reverse().map((e: LedgerEntry) => (
-                                <tr key={e.id}>
-                                    <td className="p-4 text-slate-400">{new Date(e.timestamp).toLocaleString()}</td>
-                                    <td className="p-4 text-white uppercase">{e.description}</td>
-                                    <td className="p-4 text-right text-red-400">-{e.debit.toFixed(2)}</td>
-                                    <td className="p-4 text-right text-emerald-400">+{e.credit.toFixed(2)}</td>
-                                    <td className="p-4 text-right font-bold text-white">PKR {e.balance.toFixed(2)}</td>
+            <Modal
+                isOpen={!!viewingLedger}
+                onClose={() => setViewingLedger(null)}
+                title={`${viewingLedger?.type === 'admin' ? 'Admin Main Wallet' : viewingLedger?.type === 'user' ? 'User' : 'Dealer'} Ledger Trace: ${viewingLedger?.name || ''}`}
+                size="xl"
+            >
+                <div className="space-y-4">
+                    {viewingLedger?.type === 'admin' && (
+                        <div className="bg-slate-950/80 border border-white/10 rounded-2xl p-4 flex flex-wrap items-center justify-between gap-4 font-mono text-xs">
+                            <div>
+                                <span className="text-[9px] font-black text-slate-500 uppercase tracking-widest block">Main Wallet Balance</span>
+                                <strong className="text-white text-base">PKR {(admin?.wallet ?? 0).toLocaleString(undefined, { minimumFractionDigits: 2, maximumFractionDigits: 2 })}</strong>
+                            </div>
+                            <div className="text-right">
+                                <span className="text-[9px] font-black text-sky-400 uppercase tracking-widest block">Total Collection (Total Played)</span>
+                                <strong className="text-sky-300 text-base">PKR {totalCollectionToday.toLocaleString(undefined, { minimumFractionDigits: 2, maximumFractionDigits: 2 })}</strong>
+                            </div>
+                        </div>
+                    )}
+                    <div className="bg-slate-950/60 border border-white/10 rounded-2xl p-4 flex flex-wrap items-center justify-between gap-3">
+                        <span className={`px-3 py-1 rounded-full text-[9px] font-black uppercase tracking-widest border ${
+                            ledgerDate
+                                ? 'bg-sky-500/10 text-sky-400 border-sky-500/20'
+                                : 'bg-emerald-500/10 text-emerald-400 border-emerald-500/20'
+                        }`}>
+                            {ledgerDate ? `Archive: ${ledgerDate}` : 'Current Daily Cycle'}
+                        </span>
+                        <div className="flex flex-wrap items-center gap-2">
+                            <input
+                                type="date"
+                                max={getTodayDateString()}
+                                value={ledgerDate}
+                                onChange={e => setLedgerDate(e.target.value)}
+                                className="bg-slate-900 border border-white/10 rounded-xl px-3 py-2 text-xs text-white focus:outline-none focus:border-red-500/50"
+                                aria-label="Filter account ledger by date"
+                            />
+                            {ledgerDate && (
+                                <button
+                                    type="button"
+                                    onClick={() => setLedgerDate('')}
+                                    className="px-4 py-2 rounded-xl bg-slate-800 hover:bg-slate-700 text-white text-[10px] font-black uppercase tracking-widest"
+                                >
+                                    Current Cycle
+                                </button>
+                            )}
+                        </div>
+                    </div>
+                    <div className="bg-slate-950/50 rounded-3xl border border-white/5 overflow-hidden">
+                        <table className="w-full text-left font-mono text-[10px]">
+                            <thead className="bg-white/5">
+                                <tr>
+                                    <th className="p-4 text-slate-500 uppercase">Timestamp</th>
+                                    <th className="p-4 text-slate-500 uppercase">Narration</th>
+                                    <th className="p-4 text-slate-500 uppercase text-right">Debit</th>
+                                    <th className="p-4 text-slate-500 uppercase text-right">Credit</th>
+                                    <th className="p-4 text-slate-500 uppercase text-right">Balance</th>
                                 </tr>
-                            ))}
-                        </tbody>
-                    </table>
+                            </thead>
+                            <tbody className="divide-y divide-white/5">
+                                {isLoadingAccountLedger ? (
+                                    <tr>
+                                        <td colSpan={5} className="p-12 text-center text-sky-400 uppercase tracking-widest animate-pulse">
+                                            Loading ledger for {ledgerDate}...
+                                        </td>
+                                    </tr>
+                                ) : (() => {
+                                    const liveRows = viewingLedger?.type === 'admin'
+                                        ? (admin?.ledger || viewingLedger?.ledger || [])
+                                        : viewingLedger?.type === 'user'
+                                            ? ((users || []).find((u: User) => u.id === viewingLedger?.id)?.ledger || viewingLedger?.ledger || [])
+                                            : ((dealers || []).find((d: Dealer) => d.id === viewingLedger?.id)?.ledger || viewingLedger?.ledger || []);
+                                    const rows = ledgerDate ? (archiveAccountLedger || []) : liveRows;
+                                    if (!rows.length) {
+                                        return (
+                                            <tr>
+                                                <td colSpan={5} className="p-12 text-center text-slate-500 uppercase tracking-widest">
+                                                    {ledgerDate ? `No ledger entries recorded on ${ledgerDate}` : 'No ledger entries in current daily cycle yet'}
+                                                </td>
+                                            </tr>
+                                        );
+                                    }
+                                    return [...rows].reverse().map((e: LedgerEntry) => (
+                                        <tr key={e.id}>
+                                            <td className="p-4 text-slate-400 whitespace-nowrap">{new Date(e.timestamp).toLocaleString()}</td>
+                                            <td className="p-4 text-white uppercase">{e.description}</td>
+                                            <td className="p-4 text-right text-red-400">{e.debit > 0 ? `-${e.debit.toFixed(2)}` : '-'}</td>
+                                            <td className="p-4 text-right text-emerald-400">{e.credit > 0 ? `+${e.credit.toFixed(2)}` : '-'}</td>
+                                            <td className="p-4 text-right font-bold text-white">PKR {e.balance.toFixed(2)}</td>
+                                        </tr>
+                                    ));
+                                })()}
+                            </tbody>
+                        </table>
+                    </div>
                 </div>
             </Modal>
 
             <Modal isOpen={isSecondLedgerOpen} onClose={() => setIsSecondLedgerOpen(false)} title="Second Wallet Transaction Ledger" size="xl" themeColor="amber">
-                <div className="bg-slate-950/50 rounded-3xl border border-white/5 overflow-hidden">
-                    <table className="w-full text-left font-mono text-[10px]">
-                        <thead className="bg-white/5">
-                            <tr>
-                                <th className="p-4 text-slate-500 uppercase">Timestamp</th>
-                                <th className="p-4 text-slate-500 uppercase">Type</th>
-                                <th className="p-4 text-slate-500 uppercase">Narration</th>
-                                <th className="p-4 text-slate-500 uppercase text-right">Debit</th>
-                                <th className="p-4 text-slate-500 uppercase text-right">Credit</th>
-                                <th className="p-4 text-slate-500 uppercase text-right">Balance</th>
-                            </tr>
-                        </thead>
-                        <tbody className="divide-y divide-white/5">
-                            {(secondWalletReport?.transactions || [...(admin?.secretLedger || [])].reverse()).map((e: any) => (
-                                <tr key={e.id}>
-                                    <td className="p-4 text-slate-400 whitespace-nowrap">{new Date(e.timestamp).toLocaleString()}</td>
-                                    <td className="p-4 text-amber-400 uppercase">{(e.txType || 'ENTRY').replace(/_/g, ' ')}</td>
-                                    <td className="p-4 text-white uppercase">{e.description}</td>
-                                    <td className="p-4 text-right text-red-400">{Number(e.debit) > 0 ? `-${Number(e.debit).toFixed(2)}` : '-'}</td>
-                                    <td className="p-4 text-right text-emerald-400">{Number(e.credit) > 0 ? `+${Number(e.credit).toFixed(2)}` : '-'}</td>
-                                    <td className="p-4 text-right font-bold text-amber-400">PKR {Number(e.balance).toFixed(2)}</td>
-                                </tr>
-                            ))}
-                            {(!secondWalletReport?.transactions?.length && !admin?.secretLedger?.length) && (
-                                <tr>
-                                    <td colSpan={6} className="p-12 text-center text-slate-500 uppercase tracking-widest">
-                                        No Second Wallet transactions yet
-                                    </td>
-                                </tr>
+                <div className="space-y-4">
+                    <div className="bg-slate-950/60 border border-white/10 rounded-2xl p-4 flex flex-wrap items-center justify-between gap-3">
+                        <span className={`px-3 py-1 rounded-full text-[9px] font-black uppercase tracking-widest border ${
+                            secondWalletDate
+                                ? 'bg-sky-500/10 text-sky-400 border-sky-500/20'
+                                : 'bg-emerald-500/10 text-emerald-400 border-emerald-500/20'
+                        }`}>
+                            {secondWalletDate ? `Archive: ${secondWalletDate}` : 'Current Daily Cycle'}
+                        </span>
+                        <div className="flex flex-wrap items-center gap-2">
+                            <input
+                                type="date"
+                                max={getTodayDateString()}
+                                value={secondWalletDate}
+                                onChange={e => setSecondWalletDate(e.target.value)}
+                                className="bg-slate-900 border border-white/10 rounded-xl px-3 py-2 text-xs text-white focus:outline-none focus:border-amber-500/50"
+                                aria-label="Filter second wallet ledger by date"
+                            />
+                            {secondWalletDate && (
+                                <button
+                                    type="button"
+                                    onClick={() => setSecondWalletDate('')}
+                                    className="px-4 py-2 rounded-xl bg-slate-800 hover:bg-slate-700 text-white text-[10px] font-black uppercase tracking-widest"
+                                >
+                                    Current Cycle
+                                </button>
                             )}
-                        </tbody>
-                    </table>
+                        </div>
+                    </div>
+                    <div className="bg-slate-950/50 rounded-3xl border border-white/5 overflow-hidden">
+                        <table className="w-full text-left font-mono text-[10px]">
+                            <thead className="bg-white/5">
+                                <tr>
+                                    <th className="p-4 text-slate-500 uppercase">Timestamp</th>
+                                    <th className="p-4 text-slate-500 uppercase">Type</th>
+                                    <th className="p-4 text-slate-500 uppercase">Narration</th>
+                                    <th className="p-4 text-slate-500 uppercase text-right">Debit</th>
+                                    <th className="p-4 text-slate-500 uppercase text-right">Credit</th>
+                                    <th className="p-4 text-slate-500 uppercase text-right">Balance</th>
+                                </tr>
+                            </thead>
+                            <tbody className="divide-y divide-white/5">
+                                {isLoadingSecondReport ? (
+                                    <tr>
+                                        <td colSpan={6} className="p-12 text-center text-amber-400 uppercase tracking-widest animate-pulse">
+                                            Loading Second Wallet entries for {secondWalletDate}...
+                                        </td>
+                                    </tr>
+                                ) : (() => {
+                                    const txList = secondWalletDate
+                                        ? (secondWalletReport?.transactions || [])
+                                        : (secondWalletReport?.transactions || [...(admin?.secretLedger || [])].reverse());
+                                    if (!txList.length) {
+                                        return (
+                                            <tr>
+                                                <td colSpan={6} className="p-12 text-center text-slate-500 uppercase tracking-widest">
+                                                    {secondWalletDate ? `No Second Wallet transactions recorded on ${secondWalletDate}` : 'No Second Wallet transactions in current daily cycle yet'}
+                                                </td>
+                                            </tr>
+                                        );
+                                    }
+                                    return txList.map((e: any) => (
+                                        <tr key={e.id}>
+                                            <td className="p-4 text-slate-400 whitespace-nowrap">{new Date(e.timestamp).toLocaleString()}</td>
+                                            <td className="p-4 text-amber-400 uppercase">{(e.txType || 'ENTRY').replace(/_/g, ' ')}</td>
+                                            <td className="p-4 text-white uppercase">{e.description}</td>
+                                            <td className="p-4 text-right text-red-400">{Number(e.debit) > 0 ? `-${Number(e.debit).toFixed(2)}` : '-'}</td>
+                                            <td className="p-4 text-right text-emerald-400">{Number(e.credit) > 0 ? `+${Number(e.credit).toFixed(2)}` : '-'}</td>
+                                            <td className="p-4 text-right font-bold text-amber-400">PKR {Number(e.balance).toFixed(2)}</td>
+                                        </tr>
+                                    ));
+                                })()}
+                            </tbody>
+                        </table>
+                    </div>
                 </div>
             </Modal>
 

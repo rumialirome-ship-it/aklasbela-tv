@@ -80,7 +80,10 @@ function main() {
                 numbers TEXT NOT NULL,
                 amountPerNumber REAL NOT NULL,
                 totalAmount REAL NOT NULL,
+                dealerCommission REAL NOT NULL DEFAULT 0,
+                userCommission REAL NOT NULL DEFAULT 0,
                 timestamp TEXT NOT NULL,
+                cycleKey TEXT,
                 FOREIGN KEY (userId) REFERENCES users(id),
                 FOREIGN KEY (dealerId) REFERENCES dealers(id),
                 FOREIGN KEY (gameId) REFERENCES games(id)
@@ -132,6 +135,7 @@ function main() {
                 winnerPoolAmount REAL NOT NULL,
                 totalPaidOut REAL NOT NULL,
                 unclaimedRetained REAL NOT NULL DEFAULT 0,
+                carryoverUsed REAL NOT NULL DEFAULT 0,
                 refundedAmount REAL NOT NULL DEFAULT 0,
                 winnersCount INTEGER NOT NULL DEFAULT 0,
                 status TEXT NOT NULL DEFAULT 'SETTLED',
@@ -192,7 +196,10 @@ function main() {
                 value TEXT NOT NULL
             );
             CREATE INDEX idx_ledgers_accountId ON ledgers(accountId);
+            CREATE INDEX idx_ledgers_account_ts ON ledgers(accountId, accountType, timestamp);
             CREATE INDEX idx_bets_userId ON bets(userId);
+            CREATE INDEX idx_bets_cycleKey ON bets(cycleKey);
+            CREATE INDEX idx_bets_timestamp ON bets(timestamp);
             CREATE INDEX idx_users_dealerId ON users(dealerId);
             CREATE INDEX idx_sw_tx_gameId ON second_wallet_transactions(gameId);
             CREATE INDEX idx_sw_tx_timestamp ON second_wallet_transactions(timestamp);
@@ -208,7 +215,7 @@ function main() {
         const insertDealer = db.prepare('INSERT INTO dealers (id, name, password, area, contact, wallet, commissionRate, isRestricted, prizeRates, avatarUrl) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?)');
         const insertUser = db.prepare('INSERT INTO users (id, name, password, dealerId, area, contact, wallet, commissionRate, isRestricted, prizeRates, betLimits, avatarUrl) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)');
         const insertGame = db.prepare('INSERT INTO games (id, name, drawTime, winningNumber, payoutsApproved) VALUES (?, ?, ?, ?, ?)');
-        const insertBet = db.prepare('INSERT INTO bets (id, userId, dealerId, gameId, subGameType, numbers, amountPerNumber, totalAmount, timestamp) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?)');
+        const insertBet = db.prepare('INSERT INTO bets (id, userId, dealerId, gameId, subGameType, numbers, amountPerNumber, totalAmount, dealerCommission, userCommission, timestamp, cycleKey) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)');
         const insertLedger = db.prepare('INSERT INTO ledgers (id, accountId, accountType, timestamp, description, debit, credit, balance) VALUES (?, ?, ?, ?, ?, ?, ?, ?)');
 
         db.transaction(() => {
@@ -236,7 +243,7 @@ function main() {
 
             // Bets
             jsonData.bets.forEach(bet => {
-                insertBet.run(bet.id, bet.userId, bet.dealerId, bet.gameId, bet.subGameType, JSON.stringify(bet.numbers), bet.amountPerNumber, bet.totalAmount, new Date(bet.timestamp).toISOString());
+                insertBet.run(bet.id, bet.userId, bet.dealerId, bet.gameId, bet.subGameType, JSON.stringify(bet.numbers), bet.amountPerNumber, bet.totalAmount, Number(bet.dealerCommission) || 0, Number(bet.userCommission) || 0, new Date(bet.timestamp).toISOString(), bet.cycleKey || null);
             });
             
             console.error('Data migration complete.');
