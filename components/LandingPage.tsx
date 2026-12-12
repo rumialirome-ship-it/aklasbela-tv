@@ -4,7 +4,6 @@ import { Game } from '../types';
 import { useCountdown } from '../hooks/useCountdown';
 import { Icons, getDynamicLogo } from '../constants';
 import { useAuth } from '../hooks/useAuth';
-import DrawAuditModal from './DrawAuditModal';
 
 const formatTime12h = (time24: string) => {
     const [hours, minutes] = time24.split(':').map(Number);
@@ -179,8 +178,6 @@ const LoginPanel: React.FC = () => {
 };
 
 const LandingPage: React.FC<{ games: Game[] }> = ({ games }) => {
-    const [isAuditModalOpen, setIsAuditModalOpen] = useState(false);
-
     return (
         <div className="min-h-screen flex flex-col">
             <div className="max-w-7xl mx-auto px-4 sm:px-6 w-full flex-grow flex flex-col">
@@ -208,13 +205,6 @@ const LandingPage: React.FC<{ games: Game[] }> = ({ games }) => {
                             Live Games
                         </h2>
                         <div className="flex items-center gap-4">
-                            <button
-                                type="button"
-                                onClick={() => setIsAuditModalOpen(true)}
-                                className="px-4 py-2 rounded-xl bg-emerald-500/10 border border-emerald-500/30 hover:border-emerald-400 text-emerald-400 text-[10px] font-black uppercase tracking-widest transition-colors"
-                            >
-                                Draw Audits &amp; Proofs
-                            </button>
                             <div className="hidden sm:flex items-center gap-2 text-[10px] font-bold text-slate-500 uppercase tracking-widest">
                                 <span className="w-2 h-2 rounded-full bg-emerald-500 animate-pulse"></span>
                                 Synchronized Feed
@@ -260,14 +250,12 @@ const LandingPage: React.FC<{ games: Game[] }> = ({ games }) => {
                         &copy; {new Date().getFullYear()} Aklasbela-tv. All Rights Reserved.
                     </p>
                     <div className="flex gap-6">
-                        <button type="button" onClick={() => setIsAuditModalOpen(true)} className="text-[10px] font-bold text-emerald-500 uppercase tracking-widest hover:text-emerald-400 cursor-pointer transition-colors">Audit Proofs</button>
                         <div className="text-[10px] font-bold text-slate-700 uppercase tracking-widest hover:text-amber-500 cursor-pointer transition-colors">Support</div>
                         <div className="text-[10px] font-bold text-slate-700 uppercase tracking-widest hover:text-amber-500 cursor-pointer transition-colors">Terms</div>
                         <div className="text-[10px] font-bold text-slate-700 uppercase tracking-widest hover:text-amber-500 cursor-pointer transition-colors">Privacy</div>
                     </div>
                 </footer>
             </div>
-            <DrawAuditModal isOpen={isAuditModalOpen} onClose={() => setIsAuditModalOpen(false)} />
         </div>
     );
 };
