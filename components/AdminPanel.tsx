@@ -695,16 +695,16 @@ const AdminPanel: React.FC<any> = ({
 
     const tabs = [
         { id: 'dashboard', label: 'Financials', icon: Icons.chartBar },
-        { id: 'monitor', label: 'Monitor', icon: Icons.eye },
-        { id: 'rewards', label: 'Rewards', icon: Icons.star },
-        { id: 'adminDealerLedger', label: 'Admin-Dealer Ledger', icon: Icons.bookOpen },
         { id: 'secondWallet', label: '2nd Wallet', icon: Icons.wallet },
+        { id: 'users', label: 'Users', icon: Icons.user },
+        { id: 'dealers', label: 'Dealers', icon: Icons.userGroup },
+        { id: 'adminDealerLedger', label: 'Admin-Dealer Ledger', icon: Icons.bookOpen },
+        { id: 'monitor', label: 'Monitor', icon: Icons.eye },
+        { id: 'games', label: 'Markets', icon: Icons.gamepad },
+        { id: 'rewards', label: 'Rewards', icon: Icons.star },
         { id: 'live', label: 'Bet Search', icon: Icons.search },
         { id: 'stakes', label: 'Number Summary', icon: Icons.clipboardList },
         { id: 'limits', label: 'Limits', icon: Icons.eyeOff },
-        { id: 'games', label: 'Markets', icon: Icons.gamepad },
-        { id: 'dealers', label: 'Dealers', icon: Icons.userGroup },
-        { id: 'users', label: 'Users', icon: Icons.user },
     ];
 
     const secondWalletBalance = secondWalletReport?.secondWalletBalance ?? admin?.secondWallet ?? summary?.totals?.secondWallet ?? 0;
@@ -716,16 +716,17 @@ const AdminPanel: React.FC<any> = ({
     return (
         <div className="p-4 sm:p-8 max-w-7xl mx-auto min-h-screen">
             <div className="flex flex-col lg:flex-row justify-between items-start lg:items-center mb-10 gap-6">
-                <div>
-                    <h2 className="text-3xl sm:text-5xl font-black text-red-500 uppercase russo tracking-tighter">ADMIN <span className="text-white">NEXUS</span></h2>
+                <div className="shrink-0">
+                    <h2 className="text-3xl sm:text-5xl font-black text-red-500 uppercase russo tracking-tighter whitespace-nowrap">ADMIN <span className="text-white">NEXUS</span></h2>
                     <p className="text-slate-500 text-[10px] font-bold uppercase tracking-[0.4em] mt-2">Central Command Terminal</p>
                 </div>
                 <div className="bg-slate-900/60 p-1.5 rounded-2xl flex items-center gap-1 border border-white/5 overflow-x-auto no-scrollbar max-w-full">
                     {tabs.map(tab => (
                         <button 
                             key={tab.id} 
+                            type="button"
                             onClick={() => setActiveTab(tab.id)} 
-                            className={`shrink-0 flex items-center gap-2 py-3 px-5 text-[10px] font-black uppercase tracking-widest rounded-xl transition-all ${activeTab === tab.id ? 'bg-red-600 text-white shadow-xl shadow-red-900/20' : 'text-slate-500 hover:text-white hover:bg-white/5'}`}
+                            className={`shrink-0 whitespace-nowrap flex items-center gap-2 py-3 px-4 sm:px-5 text-[10px] font-black uppercase tracking-widest rounded-xl transition-all ${activeTab === tab.id ? 'bg-red-600 text-white shadow-xl shadow-red-900/20' : 'text-slate-400 hover:text-white hover:bg-white/5'}`}
                         >
                             {tab.icon} <span>{tab.label}</span>
                         </button>

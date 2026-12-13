@@ -172,6 +172,167 @@ const GameCard: React.FC<{ game: Game; onPlay: (game: Game) => void; isRestricte
     );
 };
 
+interface ParsedBetGroup {
+    subGameType: SubGameType;
+    numbers: string[];
+    amountPerNumber: number;
+}
+
+const extractTokensForMode = (rawSlice: string, mode: SubGameType): { valid: string[]; invalid: string[] } => {
+    const valid: string[] = [];
+    const invalid: string[] = [];
+
+    if (mode === SubGameType.OneDigitOpen || mode === SubGameType.OneDigitClose) {
+        const digits = rawSlice.replace(/\D/g, '').split('');
+        return { valid: digits, invalid: [] };
+    }
+
+    if (mode === SubGameType.Combo) {
+        const digits = rawSlice
+            .replace(/\D/g, '')
+            .split('')
+            .filter((v, i, a) => a.indexOf(v) === i)
+            .slice(0, 6);
+        const combos: string[] = [];
+        for (let i = 0; i < digits.length; i++) {
+            for (let j = 0; j < digits.length; j++) {
+                if (i !== j) combos.push(digits[i] + digits[j]);
+            }
+        }
+        return { valid: combos, invalid: [] };
+    }
+
+    // TwoDigit or Bulk: split by common separators while tolerating trailing/leading symbols
+    const chunks = rawSlice
+        .split(/[^0-9]+/)
+        .map(c => c.trim())
+        .filter(Boolean);
+
+    chunks.forEach(chunk => {
+        if (chunk.length === 2) {
+            valid.push(chunk);
+        } else if (chunk.length > 2 && chunk.length % 2 === 0) {
+            const pairs = chunk.match(/.{2}/g) || [];
+            valid.push(...pairs);
+        } else {
+            invalid.push(chunk);
+        }
+    });
+
+    return { valid, invalid };
+};
+
+const parseBetInputWithRs = (
+    rawInput: string,
+    mode: SubGameType,
+    fallbackAmount: number | ''
+): {
+    groups: ParsedBetGroup[];
+    allNumbers: string[];
+    inlineAmountUsed: boolean;
+    inlineAmountValue: number | null;
+    invalidTokens: string[];
+    unpricedTokens: string[];
+    totalStake: number;
+} => {
+    const targetSubType = (mode === SubGameType.Combo || mode === SubGameType.Bulk) ? SubGameType.TwoDigit : mode;
+    const text = rawInput || '';
+    const rsRegex = /rs([^\d\r\n]*?)(\d+(?:\.\d+)?)/gi;
+
+    const matches: { index: number; endIndex: number; amount: number }[] = [];
+    let m: RegExpExecArray | null;
+    while ((m = rsRegex.exec(text)) !== null) {
+        if (m.index > 0 && /[a-zA-Z]/.test(text[m.index - 1])) {
+            continue;
+        }
+        const amt = Math.round((parseFloat(m[2]) || 0) * 100) / 100;
+        matches.push({ index: m.index, endIndex: rsRegex.lastIndex, amount: amt });
+    }
+
+    const groups: ParsedBetGroup[] = [];
+    const allNumbers: string[] = [];
+    const invalidTokens: string[] = [];
+    const unpricedTokens: string[] = [];
+
+    if (matches.length > 0) {
+        let cursor = 0;
+        matches.forEach(hit => {
+            const slice = text.slice(cursor, hit.index);
+            cursor = hit.endIndex;
+            const { valid, invalid } = extractTokensForMode(slice, mode);
+            if (invalid.length > 0) invalidTokens.push(...invalid);
+            if (valid.length > 0 && hit.amount > 0) {
+                groups.push({
+                    subGameType: targetSubType,
+                    numbers: valid,
+                    amountPerNumber: hit.amount
+                });
+                allNumbers.push(...valid);
+            } else if (valid.length > 0) {
+                unpricedTokens.push(...valid);
+            }
+        });
+
+        const trailing = text.slice(cursor);
+        if (trailing.trim()) {
+            const { valid: trailValid, invalid: trailInvalid } = extractTokensForMode(trailing, mode);
+            if (trailInvalid.length > 0) invalidTokens.push(...trailInvalid);
+            if (trailValid.length > 0) {
+                if (mode !== SubGameType.Bulk && typeof fallbackAmount === 'number' && fallbackAmount > 0) {
+                    groups.push({ subGameType: targetSubType, numbers: trailValid, amountPerNumber: fallbackAmount });
+                    allNumbers.push(...trailValid);
+                } else {
+                    unpricedTokens.push(...trailValid);
+                }
+            }
+        }
+
+        const totalStake = Math.round(groups.reduce((s, g) => s + g.numbers.length * g.amountPerNumber, 0) * 100) / 100;
+        const uniqueAmounts = Array.from(new Set(groups.map(g => g.amountPerNumber)));
+        return {
+            groups,
+            allNumbers,
+            inlineAmountUsed: true,
+            inlineAmountValue: uniqueAmounts.length === 1 ? uniqueAmounts[0] : null,
+            invalidTokens,
+            unpricedTokens,
+            totalStake
+        };
+    }
+
+    // No completed "Rs <amount>" found; strip incomplete trailing "r" or "rs..." when extracting preview numbers
+    const incompleteRsMatch = /(?:^|[^a-zA-Z])(r(?:s[^\d\r\n]*)?)$/i.exec(text);
+    const numberSlice = incompleteRsMatch
+        ? text.slice(0, incompleteRsMatch.index + (incompleteRsMatch[0].length - incompleteRsMatch[1].length))
+        : text;
+
+    const { valid, invalid } = extractTokensForMode(numberSlice, mode);
+    if (invalid.length > 0) invalidTokens.push(...invalid);
+
+    const numericFallback = Number(fallbackAmount);
+    const hasFallback = mode !== SubGameType.Bulk && Number.isFinite(numericFallback) && numericFallback > 0;
+
+    if (valid.length > 0 && hasFallback) {
+        groups.push({ subGameType: targetSubType, numbers: valid, amountPerNumber: numericFallback });
+        allNumbers.push(...valid);
+    } else if (valid.length > 0 && mode === SubGameType.Bulk) {
+        unpricedTokens.push(...valid);
+    } else if (valid.length > 0) {
+        allNumbers.push(...valid);
+    }
+
+    const totalStake = hasFallback ? Math.round(valid.length * numericFallback * 100) / 100 : 0;
+    return {
+        groups,
+        allNumbers,
+        inlineAmountUsed: false,
+        inlineAmountValue: null,
+        invalidTokens,
+        unpricedTokens,
+        totalStake
+    };
+};
+
 const BettingGameView: React.FC<{
     game: Game;
     user: User;
@@ -184,6 +345,13 @@ const BettingGameView: React.FC<{
     const [numbers, setNumbers] = useState<string>('');
     const [amount, setAmount] = useState<number | ''>('');
     const [isProcessing, setIsProcessing] = useState(false);
+    const [isConfirmModalOpen, setIsConfirmModalOpen] = useState(false);
+    const [confirmedReceipt, setConfirmedReceipt] = useState<{
+        gameName: string;
+        groups: ParsedBetGroup[];
+        totalNumbers: number;
+        totalStake: number;
+    } | null>(null);
 
     const { status, text: countdownText } = useCountdown(game?.drawTime || '');
     const isClosed = status === 'CLOSED' || status === 'LOADING' || game?.isMarketOpen === false;
@@ -201,31 +369,38 @@ const BettingGameView: React.FC<{
         setNumbers('');
         setAmount('');
         setIsProcessing(false);
+        setIsConfirmModalOpen(false);
+        setConfirmedReceipt(null);
         window.scrollTo({ top: 0, behavior: 'auto' });
     }, [game?.id, game?.name]);
 
-    const calculatedNumbers = useMemo(() => {
-        const rawList = numbers.split(/[-,.\s\n\r]+/).filter(n => n.trim().length > 0).map(n => n.trim());
-        if (subGameType === SubGameType.Combo) {
-            const digits = rawList.join('').replace(/\D/g, '').split('').filter((v, i, a) => a.indexOf(v) === i).slice(0, 6);
-            const combos: string[] = [];
-            for (let i = 0; i < digits.length; i++) {
-                for (let j = 0; j < digits.length; j++) {
-                    if (i !== j) combos.push(digits[i] + digits[j]);
-                }
-            }
-            return combos;
-        }
-        return rawList;
+    const parsedBet = useMemo(
+        () => parseBetInputWithRs(numbers, subGameType, amount),
+        [numbers, subGameType, amount]
+    );
+
+    const comboDigitCount = useMemo(() => {
+        if (subGameType !== SubGameType.Combo) return 0;
+        const rsIdx = numbers.search(/(?:^|[^a-zA-Z])r/i);
+        const prefix = rsIdx >= 0 ? numbers.slice(0, rsIdx) : numbers;
+        return new Set(prefix.replace(/\D/g, '').split('')).size;
     }, [numbers, subGameType]);
 
     useEffect(() => {
         const onKeyDown = (e: KeyboardEvent) => {
-            if (e.key === 'Escape') onClose();
+            if (e.key === 'Escape') {
+                if (confirmedReceipt) {
+                    setConfirmedReceipt(null);
+                } else if (isConfirmModalOpen && !isProcessing) {
+                    setIsConfirmModalOpen(false);
+                } else {
+                    onClose();
+                }
+            }
         };
         window.addEventListener('keydown', onKeyDown);
         return () => window.removeEventListener('keydown', onKeyDown);
-    }, [onClose]);
+    }, [onClose, isConfirmModalOpen, isProcessing, confirmedReceipt]);
 
     const availableModes = game.name === 'AKC'
         ? [SubGameType.OneDigitClose]
@@ -235,6 +410,19 @@ const BettingGameView: React.FC<{
 
     const handleNumberInputChange = (e: React.ChangeEvent<HTMLInputElement | HTMLTextAreaElement>) => {
         const val = e.target.value;
+        clearApiError();
+        if (subGameType === SubGameType.Bulk) {
+            setNumbers(val);
+            return;
+        }
+
+        // Preserve inline "r" / "rs <symbol> <amount>" suffix in single/combo inputs too
+        const rsStartMatch = /(?:^|[^a-zA-Z])(r(?:s[\s\S]*)?)$/i.exec(val);
+        if (rsStartMatch) {
+            setNumbers(val);
+            return;
+        }
+
         if (subGameType === SubGameType.TwoDigit) {
             const digitsOnly = val.replace(/\D/g, '');
             const pairs = digitsOnly.match(/.{1,2}/g) || [];
@@ -256,9 +444,14 @@ const BettingGameView: React.FC<{
         }
     };
 
-    const numericAmount = Number(amount);
-    const hasValidAmount = Number.isFinite(numericAmount) && numericAmount > 0;
-    const totalStake = calculatedNumbers.length * (hasValidAmount ? numericAmount : 0);
+    const isBulk = subGameType === SubGameType.Bulk;
+    const canSubmitTicket =
+        !isClosed &&
+        !isProcessing &&
+        parsedBet.groups.length > 0 &&
+        parsedBet.totalStake > 0 &&
+        parsedBet.invalidTokens.length === 0 &&
+        !(isBulk && parsedBet.unpricedTokens.length > 0);
 
     const prizeRates = user?.prizeRates || { twoDigit: 900, oneDigitOpen: 90, oneDigitClose: 90 };
     const activePrizeMultiplier =
@@ -268,69 +461,83 @@ const BettingGameView: React.FC<{
                 ? prizeRates.oneDigitClose
                 : prizeRates.twoDigit;
 
-    const handleConfirm = async () => {
-        if (!hasValidAmount || calculatedNumbers.length === 0 || isClosed) return;
+    const handleOpenConfirmPopup = () => {
+        if (!canSubmitTicket) return;
+        clearApiError();
+        setIsConfirmModalOpen(true);
+    };
+
+    const handleConfirmSubmit = async () => {
+        if (!canSubmitTicket) return;
         setIsProcessing(true);
         clearApiError();
 
         try {
             await onPlaceBet({
                 gameId: game.id,
-                betGroups: [{
-                    subGameType: (subGameType === SubGameType.Combo || subGameType === SubGameType.Bulk) ? SubGameType.TwoDigit : subGameType,
-                    numbers: calculatedNumbers,
-                    amountPerNumber: numericAmount
-                }]
+                betGroups: parsedBet.groups
+            });
+            const totalNumbers = parsedBet.groups.reduce((s, g) => s + g.numbers.length, 0);
+            setIsConfirmModalOpen(false);
+            setConfirmedReceipt({
+                gameName: game.name,
+                groups: parsedBet.groups,
+                totalNumbers,
+                totalStake: parsedBet.totalStake
             });
             setNumbers('');
             setAmount('');
         } catch (err) {
-            // Error displayed via apiError
+            // Error displayed via apiError inside modal
         } finally {
             setIsProcessing(false);
         }
     };
 
     const modeInfo = {
-        [SubGameType.TwoDigit]: { label: '2-Digit', desc: 'Enter pairs (00-99)', color: 'amber' },
-        [SubGameType.OneDigitOpen]: { label: 'Open', desc: 'Enter first digit (0-9)', color: 'sky' },
-        [SubGameType.OneDigitClose]: { label: 'Close', desc: 'Enter second digit (0-9)', color: 'emerald' },
-        [SubGameType.Bulk]: { label: 'Bulk', desc: 'Paste multiple pairs at once', color: 'indigo' },
-        [SubGameType.Combo]: { label: 'Combo', desc: 'Combines up to 6 unique digits into pairs (max 6 digits)', color: 'pink' }
+        [SubGameType.TwoDigit]: { label: '2-Digit', desc: 'Enter pairs (00-99) — optional Rs + amount', color: 'amber' },
+        [SubGameType.OneDigitOpen]: { label: 'Open', desc: 'Enter first digit (0-9) — optional Rs + amount', color: 'sky' },
+        [SubGameType.OneDigitClose]: { label: 'Close', desc: 'Enter second digit (0-9) — optional Rs + amount', color: 'emerald' },
+        [SubGameType.Bulk]: { label: 'Bulk', desc: 'Write numbers followed by Rs / RS / rs + amount', color: 'indigo' },
+        [SubGameType.Combo]: { label: 'Combo', desc: 'Up to 6 unique digits (max 6) — optional Rs + amount', color: 'pink' }
     };
+
+    const estimatedCommission = Math.round(parsedBet.totalStake * ((Number(user?.commissionRate) || 0) / 100) * 100) / 100;
+    const balanceAfterBet = Math.round(((Number(user?.wallet) || 0) - parsedBet.totalStake + estimatedCommission) * 100) / 100;
 
     return (
         <div className="max-w-3xl mx-auto px-3 sm:px-6 py-3 sm:py-5 animate-fade-in">
             <div className="bg-slate-900 border border-white/10 rounded-2xl sm:rounded-3xl overflow-hidden shadow-2xl">
-                {/* Compact Header with Live Game Timer & Back Action */}
+                {/* Compact Header with Prominent Back Button & Live Game Timer */}
                 <div className="flex flex-wrap items-center justify-between gap-3 px-4 py-3.5 sm:px-6 sm:py-4 border-b border-white/10 bg-slate-950/60">
-                    <div className="flex items-center gap-3 min-w-0">
-                        <img src={logo} alt={game.name} referrerPolicy="no-referrer" className="w-11 h-11 sm:w-12 sm:h-12 rounded-xl border border-white/10 object-cover shrink-0" />
+                    <div className="flex items-center gap-2.5 sm:gap-3 min-w-0">
+                        <button
+                            type="button"
+                            onClick={onClose}
+                            aria-label="Back to games"
+                            className="min-h-[44px] px-3 sm:px-3.5 py-2 flex items-center gap-1.5 bg-white/10 hover:bg-amber-500 hover:text-slate-950 border border-white/15 rounded-xl text-xs font-black uppercase tracking-wider text-white transition-colors whitespace-nowrap shrink-0 cursor-pointer"
+                        >
+                            <svg xmlns="http://www.w3.org/2000/svg" className="h-4 w-4 shrink-0" fill="none" viewBox="0 0 24 24" stroke="currentColor" strokeWidth={2.5}>
+                                <path strokeLinecap="round" strokeLinejoin="round" d="M15 19l-7-7 7-7" />
+                            </svg>
+                            <span>Back</span>
+                        </button>
+                        <img src={logo} alt={game.name} referrerPolicy="no-referrer" className="w-10 h-10 sm:w-12 sm:h-12 rounded-xl border border-white/10 object-cover shrink-0" />
                         <div className="min-w-0">
                             <h2 className="text-lg sm:text-2xl font-black text-white russo tracking-tighter uppercase leading-none truncate">{game.name}</h2>
                             <p className="text-[11px] font-mono text-slate-400 mt-1 truncate">Draw @ {formatTime12h(game.drawTime)}</p>
                         </div>
                     </div>
 
-                    <div className="flex items-center gap-3 ml-auto">
-                        <div className="text-right">
-                            <p className="text-[9px] font-black uppercase tracking-widest text-slate-400">
-                                {isClosed ? 'Status' : status === 'OPEN' ? 'Time Left' : 'Opens'}
-                            </p>
-                            <p className={`text-base sm:text-xl font-black font-mono tabular-nums leading-tight ${
-                                isClosed ? 'text-red-400' : status === 'OPEN' ? 'text-amber-400' : 'text-sky-400'
-                            }`}>
-                                {isClosed ? 'Closed' : countdownText}
-                            </p>
-                        </div>
-                        <button
-                            type="button"
-                            onClick={onClose}
-                            aria-label="Back to games"
-                            className="min-h-[44px] px-3.5 py-2 flex items-center gap-1.5 bg-white/5 hover:bg-white/10 border border-white/10 rounded-xl text-xs font-bold text-slate-200 hover:text-white transition-colors whitespace-nowrap shrink-0 cursor-pointer"
-                        >
-                            <span>← Games</span>
-                        </button>
+                    <div className="text-right ml-auto">
+                        <p className="text-[9px] font-black uppercase tracking-widest text-slate-400">
+                            {isClosed ? 'Status' : status === 'OPEN' ? 'Time Left' : 'Opens'}
+                        </p>
+                        <p className={`text-base sm:text-xl font-black font-mono tabular-nums leading-tight ${
+                            isClosed ? 'text-red-400' : status === 'OPEN' ? 'text-amber-400' : 'text-sky-400'
+                        }`}>
+                            {isClosed ? 'Closed' : countdownText}
+                        </p>
                     </div>
                 </div>
 
@@ -345,7 +552,7 @@ const BettingGameView: React.FC<{
                     </div>
                 </div>
 
-                {/* Tight Game Controls Body (No Blank Filler) */}
+                {/* Tight Game Controls Body */}
                 <div className="p-4 sm:p-6 space-y-4">
                     {isClosed && (
                         <div className="p-3 bg-red-500/10 border border-red-500/20 rounded-xl text-red-400 text-center">
@@ -367,7 +574,7 @@ const BettingGameView: React.FC<{
                             <button
                                 key={type}
                                 type="button"
-                                onClick={() => { setSubGameType(type); setNumbers(''); }}
+                                onClick={() => { setSubGameType(type); setNumbers(''); clearApiError(); }}
                                 className={`flex-1 min-w-[68px] min-h-[44px] py-2 px-3 rounded-xl text-[10px] sm:text-xs font-black uppercase tracking-wider transition-all whitespace-nowrap shrink-0 ${
                                     subGameType === type ? 'bg-amber-500 text-slate-950 shadow-lg' : 'bg-transparent text-slate-400 hover:text-slate-200'
                                 }`}
@@ -381,79 +588,292 @@ const BettingGameView: React.FC<{
                         <div className="flex items-center justify-between gap-2">
                             <label className="text-[10px] sm:text-xs font-bold text-slate-300 uppercase tracking-wider">{modeInfo[subGameType].desc}</label>
                             {subGameType === SubGameType.Combo && (
-                                <span className="text-[11px] font-mono tabular-nums font-bold text-amber-400 shrink-0">{numbers.length}/6 digits</span>
+                                <span className="text-[11px] font-mono tabular-nums font-bold text-amber-400 shrink-0">{comboDigitCount}/6 digits</span>
                             )}
                         </div>
-                        {subGameType === SubGameType.Bulk ? (
-                            <textarea
-                                rows={3}
-                                value={numbers}
-                                onChange={handleNumberInputChange}
-                                className="w-full bg-slate-950/80 p-3.5 rounded-2xl border border-white/10 focus:ring-2 focus:ring-amber-500/50 focus:outline-none text-white font-mono placeholder-slate-600 text-sm sm:text-base"
-                                placeholder="Paste numbers (e.g. 14, 25, 88...)"
-                                disabled={isClosed}
-                            />
+                        {isBulk ? (
+                            <div className="space-y-2">
+                                <textarea
+                                    rows={4}
+                                    value={numbers}
+                                    onChange={handleNumberInputChange}
+                                    className="w-full bg-slate-950/80 p-3.5 rounded-2xl border border-white/10 focus:ring-2 focus:ring-amber-500/50 focus:outline-none text-white font-mono placeholder-slate-500 text-sm sm:text-base"
+                                    placeholder={'Example:\n12, 34, 56 Rs 100\n78, 90 rs.200'}
+                                    disabled={isClosed}
+                                />
+                                <p className="text-[11px] font-mono text-slate-400">
+                                    Amount after <strong className="text-amber-400">Rs / RS / rs</strong> with any symbol (e.g. <span className="text-slate-200">Rs 100</span>, <span className="text-slate-200">Rs.100</span>, <span className="text-slate-200">rs:100</span>, <span className="text-slate-200">RS=100</span>, <span className="text-slate-200">rs-100</span>) deducts automatically.
+                                </p>
+                            </div>
                         ) : (
                             <input
                                 type="text"
                                 value={numbers}
                                 onChange={handleNumberInputChange}
-                                maxLength={subGameType === SubGameType.Combo ? 6 : undefined}
-                                className="w-full min-h-[48px] bg-slate-950/80 p-3.5 rounded-2xl border border-white/10 focus:ring-2 focus:ring-amber-500/50 focus:outline-none text-white font-mono placeholder-slate-600 text-base"
-                                placeholder={subGameType === SubGameType.Combo ? "Enter up to 6 digits (e.g. 123456)" : "Enter number(s)"}
+                                className="w-full min-h-[48px] bg-slate-950/80 p-3.5 rounded-2xl border border-white/10 focus:ring-2 focus:ring-amber-500/50 focus:outline-none text-white font-mono placeholder-slate-500 text-base"
+                                placeholder={
+                                    subGameType === SubGameType.Combo
+                                        ? 'Digits e.g. 123456 or 1234 rs 100'
+                                        : subGameType === SubGameType.OneDigitOpen || subGameType === SubGameType.OneDigitClose
+                                            ? 'Digits 0-9 e.g. 4, 7 or 4, 7 rs 100'
+                                            : 'Numbers e.g. 12, 34 or 12, 34 rs 100'
+                                }
                                 disabled={isClosed}
                             />
                         )}
                     </div>
 
-                    <div className={`space-y-1.5 ${isClosed ? 'opacity-50 pointer-events-none' : ''}`}>
-                        <label className="text-[10px] sm:text-xs font-bold text-slate-300 uppercase tracking-wider">Stake Per Selection (PKR)</label>
-                        <input
-                            type="number"
-                            min="0.01"
-                            step="0.01"
-                            value={amount}
-                            onChange={e => setAmount(e.target.value === '' ? '' : parseFloat(e.target.value))}
-                            className="w-full min-h-[48px] bg-slate-950/80 p-3.5 rounded-2xl border border-white/10 focus:ring-2 focus:ring-amber-500/50 focus:outline-none text-white font-mono tabular-nums placeholder-slate-600 text-base"
-                            placeholder="Stake amount..."
-                            disabled={isClosed}
-                        />
-                    </div>
-
-                    {calculatedNumbers.length > 0 && (
-                        <div className="p-3 bg-slate-950/50 rounded-xl border border-white/5 max-h-28 overflow-y-auto no-scrollbar">
-                            <p className="text-[9px] font-bold text-slate-400 uppercase tracking-wider mb-1">
-                                Generated Entries ({calculatedNumbers.length})
-                            </p>
-                            <div className="text-xs text-amber-400 font-mono tabular-nums flex flex-wrap gap-x-2">
-                                {calculatedNumbers.join(', ')}
+                    {/* Separate stake input only when not in Bulk mode */}
+                    {!isBulk && (
+                        <div className={`space-y-1.5 ${isClosed ? 'opacity-50 pointer-events-none' : ''}`}>
+                            <div className="flex items-center justify-between gap-2">
+                                <label className="text-[10px] sm:text-xs font-bold text-slate-300 uppercase tracking-wider">
+                                    Stake Per Selection (PKR)
+                                </label>
+                                {parsedBet.inlineAmountUsed && (
+                                    <span className="text-[11px] font-mono font-bold text-emerald-400">
+                                        Auto from Rs: {parsedBet.inlineAmountValue ? `PKR ${parsedBet.inlineAmountValue.toLocaleString()}` : 'Per group'}
+                                    </span>
+                                )}
                             </div>
+                            {parsedBet.inlineAmountUsed ? (
+                                <div className="w-full min-h-[48px] bg-emerald-500/10 border border-emerald-500/30 rounded-2xl px-3.5 py-3 flex items-center justify-between text-xs sm:text-sm font-mono text-emerald-300">
+                                    <span>Amount auto-detected from Rs entry</span>
+                                    <strong className="text-emerald-400 tabular-nums">
+                                        {parsedBet.inlineAmountValue ? `PKR ${parsedBet.inlineAmountValue.toLocaleString()} / #` : `PKR ${parsedBet.totalStake.toLocaleString()} total`}
+                                    </strong>
+                                </div>
+                            ) : (
+                                <input
+                                    type="number"
+                                    min="0.01"
+                                    step="0.01"
+                                    value={amount}
+                                    onChange={e => { clearApiError(); setAmount(e.target.value === '' ? '' : parseFloat(e.target.value)); }}
+                                    className="w-full min-h-[48px] bg-slate-950/80 p-3.5 rounded-2xl border border-white/10 focus:ring-2 focus:ring-amber-500/50 focus:outline-none text-white font-mono tabular-nums placeholder-slate-600 text-base"
+                                    placeholder="Or type Rs 100 right after your numbers..."
+                                    disabled={isClosed}
+                                />
+                            )}
                         </div>
                     )}
 
-                    {apiError && (
+                    {/* Parsed Breakdown & Validation Feedback */}
+                    {(parsedBet.groups.length > 0 || parsedBet.allNumbers.length > 0 || parsedBet.unpricedTokens.length > 0 || parsedBet.invalidTokens.length > 0) && (
+                        <div className="p-3 bg-slate-950/50 rounded-xl border border-white/5 space-y-2 max-h-36 overflow-y-auto no-scrollbar">
+                            {parsedBet.groups.length > 0 ? (
+                                <>
+                                    <p className="text-[9px] font-bold text-slate-400 uppercase tracking-wider">
+                                        Ready Entries ({parsedBet.allNumbers.length})
+                                    </p>
+                                    <div className="space-y-1">
+                                        {parsedBet.groups.map((grp, idx) => (
+                                            <div key={idx} className="flex flex-wrap items-baseline justify-between gap-2 text-xs font-mono tabular-nums">
+                                                <span className="text-amber-400">{grp.numbers.join(', ')}</span>
+                                                <span className="text-emerald-400 font-bold shrink-0">
+                                                    PKR {grp.amountPerNumber.toLocaleString()} × {grp.numbers.length} = PKR {(grp.amountPerNumber * grp.numbers.length).toLocaleString()}
+                                                </span>
+                                            </div>
+                                        ))}
+                                    </div>
+                                </>
+                            ) : parsedBet.allNumbers.length > 0 && (
+                                <>
+                                    <p className="text-[9px] font-bold text-slate-400 uppercase tracking-wider">
+                                        Selected Numbers ({parsedBet.allNumbers.length})
+                                    </p>
+                                    <div className="text-xs text-amber-400 font-mono tabular-nums flex flex-wrap gap-x-2">
+                                        {parsedBet.allNumbers.join(', ')}
+                                    </div>
+                                </>
+                            )}
+
+                            {parsedBet.unpricedTokens.length > 0 && (
+                                <p className="text-[11px] font-mono text-amber-300">
+                                    {isBulk
+                                        ? `Add Rs <amount> after: ${parsedBet.unpricedTokens.join(', ')}`
+                                        : `Pending stake for: ${parsedBet.unpricedTokens.join(', ')}`}
+                                </p>
+                            )}
+
+                            {parsedBet.invalidTokens.length > 0 && (
+                                <p className="text-[11px] font-mono text-red-400">
+                                    Invalid 2-digit number(s): {parsedBet.invalidTokens.join(', ')} (use 00–99)
+                                </p>
+                            )}
+                        </div>
+                    )}
+
+                    {apiError && !isConfirmModalOpen && (
                         <div className="p-3 bg-red-500/10 border border-red-500/20 rounded-xl text-red-400 text-xs font-bold uppercase tracking-wider animate-shake">
                             {apiError}
                         </div>
                     )}
                 </div>
 
-                {/* Footer sits flush under form fields with zero vertical void */}
+                {/* Footer sits flush under form fields with Back & Submit */}
                 <div className="bg-slate-950/85 px-4 py-4 sm:px-6 border-t border-white/10 flex flex-wrap justify-between items-center gap-3">
                     <div>
-                        <p className="text-[9px] font-bold text-slate-400 uppercase tracking-wider mb-0.5">Total Stake</p>
-                        <p className="text-xl sm:text-2xl font-black text-white russo tracking-tighter tabular-nums">PKR {totalStake.toLocaleString()}</p>
+                        <p className="text-[9px] font-bold text-slate-400 uppercase tracking-wider mb-0.5">Total Auto Deduction</p>
+                        <p className="text-xl sm:text-2xl font-black text-white russo tracking-tighter tabular-nums">PKR {parsedBet.totalStake.toLocaleString()}</p>
                     </div>
-                    <button
-                        type="button"
-                        onClick={handleConfirm}
-                        disabled={isProcessing || !hasValidAmount || calculatedNumbers.length === 0 || isClosed}
-                        className="min-h-[48px] bg-amber-500 hover:bg-amber-400 disabled:bg-slate-800 disabled:text-slate-600 text-slate-950 font-black px-6 sm:px-8 py-3 rounded-xl transition-all uppercase tracking-wider text-xs sm:text-sm shadow-lg shadow-amber-500/10 whitespace-nowrap shrink-0 cursor-pointer"
-                    >
-                        {isProcessing ? 'Submitting...' : isClosed ? 'Market Closed' : 'Confirm Ticket'}
-                    </button>
+                    <div className="flex items-center gap-2.5 ml-auto">
+                        <button
+                            type="button"
+                            onClick={onClose}
+                            className="min-h-[48px] px-4 py-3 rounded-xl bg-white/5 hover:bg-white/10 border border-white/10 text-slate-200 hover:text-white text-xs font-black uppercase tracking-wider transition-colors cursor-pointer"
+                        >
+                            Back
+                        </button>
+                        <button
+                            type="button"
+                            onClick={handleOpenConfirmPopup}
+                            disabled={!canSubmitTicket}
+                            className="min-h-[48px] bg-amber-500 hover:bg-amber-400 disabled:bg-slate-800 disabled:text-slate-600 text-slate-950 font-black px-6 sm:px-8 py-3 rounded-xl transition-all uppercase tracking-wider text-xs sm:text-sm shadow-lg shadow-amber-500/10 whitespace-nowrap shrink-0 cursor-pointer"
+                        >
+                            {isClosed ? 'Market Closed' : 'Place Bet'}
+                        </button>
+                    </div>
                 </div>
             </div>
+
+            {/* Confirmation Window Popup */}
+            {isConfirmModalOpen && (
+                <div
+                    onClick={(e) => { if (e.target === e.currentTarget && !isProcessing) setIsConfirmModalOpen(false); }}
+                    className="fixed inset-0 bg-black/80 backdrop-blur-md z-[120] flex items-center justify-center p-4"
+                >
+                    <div className="bg-slate-900 border border-amber-500/30 rounded-3xl w-full max-w-md overflow-hidden shadow-2xl animate-fade-in">
+                        <div className="px-5 py-4 border-b border-white/10 bg-slate-950/70 flex items-center justify-between gap-3">
+                            <div>
+                                <p className="text-[10px] font-black text-amber-500 uppercase tracking-[0.2em]">Confirm Ticket</p>
+                                <h3 className="text-lg font-black text-white russo uppercase tracking-tight">{game.name} · {modeInfo[subGameType].label}</h3>
+                            </div>
+                            <button
+                                type="button"
+                                disabled={isProcessing}
+                                onClick={() => setIsConfirmModalOpen(false)}
+                                aria-label="Close confirmation"
+                                className="w-10 h-10 flex items-center justify-center rounded-xl bg-white/5 hover:bg-white/10 text-slate-300 hover:text-white transition-colors"
+                            >
+                                {Icons.close}
+                            </button>
+                        </div>
+
+                        <div className="p-5 space-y-4">
+                            <div className="bg-slate-950/70 border border-white/5 rounded-2xl p-3.5 max-h-44 overflow-y-auto no-scrollbar space-y-2">
+                                {parsedBet.groups.map((grp, idx) => (
+                                    <div key={idx} className="text-xs font-mono tabular-nums space-y-0.5 pb-2 last:pb-0 border-b last:border-b-0 border-white/5">
+                                        <div className="flex justify-between text-slate-400">
+                                            <span>{grp.subGameType} ({grp.numbers.length} #)</span>
+                                            <span className="text-white font-bold">PKR {grp.amountPerNumber.toLocaleString()} each</span>
+                                        </div>
+                                        <p className="text-amber-400 break-words">{grp.numbers.join(', ')}</p>
+                                    </div>
+                                ))}
+                            </div>
+
+                            <div className="space-y-2 text-xs font-mono tabular-nums bg-slate-950/40 rounded-2xl p-3.5 border border-white/5">
+                                <div className="flex justify-between">
+                                    <span className="text-slate-400">Total Numbers</span>
+                                    <strong className="text-white">{parsedBet.allNumbers.length}</strong>
+                                </div>
+                                <div className="flex justify-between">
+                                    <span className="text-slate-400">Total Deduction</span>
+                                    <strong className="text-amber-400 text-sm">PKR {parsedBet.totalStake.toLocaleString()}</strong>
+                                </div>
+                                {estimatedCommission > 0 && (
+                                    <div className="flex justify-between">
+                                        <span className="text-slate-400">Instant Rebate ({user?.commissionRate}%)</span>
+                                        <strong className="text-sky-400">+PKR {estimatedCommission.toLocaleString()}</strong>
+                                    </div>
+                                )}
+                                <div className="flex justify-between pt-2 border-t border-white/10">
+                                    <span className="text-slate-400">Balance After Bet</span>
+                                    <strong className={balanceAfterBet >= 0 ? 'text-emerald-400' : 'text-red-400'}>
+                                        PKR {balanceAfterBet.toLocaleString(undefined, { minimumFractionDigits: 2 })}
+                                    </strong>
+                                </div>
+                            </div>
+
+                            {apiError && (
+                                <div className="p-3 bg-red-500/10 border border-red-500/20 rounded-xl text-red-400 text-xs font-bold uppercase tracking-wider">
+                                    {apiError}
+                                </div>
+                            )}
+
+                            <div className="grid grid-cols-2 gap-3 pt-1">
+                                <button
+                                    type="button"
+                                    disabled={isProcessing}
+                                    onClick={() => setIsConfirmModalOpen(false)}
+                                    className="min-h-[48px] rounded-xl bg-slate-800 hover:bg-slate-700 text-slate-200 font-black text-xs uppercase tracking-wider transition-colors cursor-pointer"
+                                >
+                                    Cancel
+                                </button>
+                                <button
+                                    type="button"
+                                    disabled={isProcessing}
+                                    onClick={handleConfirmSubmit}
+                                    className="min-h-[48px] rounded-xl bg-amber-500 hover:bg-amber-400 disabled:opacity-60 text-slate-950 font-black text-xs uppercase tracking-wider shadow-lg shadow-amber-500/20 transition-all cursor-pointer"
+                                >
+                                    {isProcessing ? 'Confirming...' : 'Confirm Bet'}
+                                </button>
+                            </div>
+                        </div>
+                    </div>
+                </div>
+            )}
+
+            {/* Check Sign Confirmation Popup */}
+            {confirmedReceipt && (
+                <div
+                    onClick={(e) => { if (e.target === e.currentTarget) setConfirmedReceipt(null); }}
+                    className="fixed inset-0 bg-black/80 backdrop-blur-md z-[130] flex items-center justify-center p-4"
+                >
+                    <div className="bg-slate-900 border border-emerald-500/40 rounded-3xl w-full max-w-sm p-6 text-center shadow-2xl animate-fade-in space-y-5">
+                        <div className="mx-auto w-20 h-20 rounded-full bg-emerald-500/15 border-2 border-emerald-400 flex items-center justify-center shadow-[0_0_30px_rgba(16,185,129,0.25)]">
+                            <svg xmlns="http://www.w3.org/2000/svg" className="w-11 h-11 text-emerald-400" fill="none" viewBox="0 0 24 24" stroke="currentColor" strokeWidth={3}>
+                                <path strokeLinecap="round" strokeLinejoin="round" d="M5 13l4 4L19 7" />
+                            </svg>
+                        </div>
+
+                        <div className="space-y-1.5">
+                            <p className="text-[10px] font-black text-emerald-400 uppercase tracking-[0.25em]">Ticket Confirmed</p>
+                            <h3 className="text-2xl font-black text-white russo uppercase">{confirmedReceipt.gameName}</h3>
+                            <p className="text-xs font-mono text-slate-300 tabular-nums">
+                                {confirmedReceipt.totalNumbers} number(s) · <strong className="text-emerald-400">PKR {confirmedReceipt.totalStake.toLocaleString()}</strong> deducted
+                            </p>
+                        </div>
+
+                        <div className="bg-slate-950/60 border border-white/5 rounded-2xl p-3 max-h-32 overflow-y-auto no-scrollbar text-left space-y-1 font-mono text-[11px] tabular-nums">
+                            {confirmedReceipt.groups.map((grp, idx) => (
+                                <div key={idx} className="flex justify-between gap-2">
+                                    <span className="text-amber-400 truncate">{grp.numbers.join(', ')}</span>
+                                    <span className="text-slate-300 shrink-0">PKR {grp.amountPerNumber.toLocaleString()}</span>
+                                </div>
+                            ))}
+                        </div>
+
+                        <div className="grid grid-cols-2 gap-3">
+                            <button
+                                type="button"
+                                onClick={() => setConfirmedReceipt(null)}
+                                className="min-h-[48px] rounded-xl bg-emerald-500 hover:bg-emerald-400 text-slate-950 font-black text-xs uppercase tracking-wider transition-colors cursor-pointer"
+                            >
+                                Play More
+                            </button>
+                            <button
+                                type="button"
+                                onClick={onClose}
+                                className="min-h-[48px] rounded-xl bg-white/10 hover:bg-white/15 text-white font-black text-xs uppercase tracking-wider transition-colors cursor-pointer"
+                            >
+                                Back to Games
+                            </button>
+                        </div>
+                    </div>
+                </div>
+            )}
         </div>
     );
 };
@@ -650,7 +1070,6 @@ const UserPanel: React.FC<any> = ({ user, games, bets, placeBet }) => {
     const handlePlaceBet = async (details: any) => {
         try {
             await placeBet(details);
-            setSelectedGame(null);
             setApiError(null);
         } catch (err: any) {
             setApiError(err.message || "Entry submission failed.");
