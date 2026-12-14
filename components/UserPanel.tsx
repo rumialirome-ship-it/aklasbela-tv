@@ -848,8 +848,8 @@ const BettingGameView: React.FC<{
 
                         <div className="bg-slate-950/60 border border-white/5 rounded-2xl p-3 max-h-32 overflow-y-auto no-scrollbar text-left space-y-1 font-mono text-[11px] tabular-nums">
                             {confirmedReceipt.groups.map((grp, idx) => (
-                                <div key={idx} className="flex justify-between gap-2">
-                                    <span className="text-amber-400 truncate">{grp.numbers.join(', ')}</span>
+                                <div key={idx} className="flex justify-between items-start gap-2">
+                                    <span className="text-amber-400 break-words whitespace-normal">{grp.numbers.join(', ')}</span>
                                     <span className="text-slate-300 shrink-0">PKR {grp.amountPerNumber.toLocaleString()}</span>
                                 </div>
                             ))}
@@ -1015,10 +1015,15 @@ const ActivityCenter: React.FC<{ bets: Bet[]; games: Game[]; user: User }> = ({ 
                                 return (
                                     <tr key={item.id} className="hover:bg-white/[0.02] transition-colors group">
                                         <td className="p-4 sm:py-5 text-[9px] sm:text-[10px] font-mono text-slate-500 whitespace-nowrap">{item.timestamp.toLocaleString([], { hour: '2-digit', minute: '2-digit', day: '2-digit', month: 'short' })}</td>
-                                        <td className="p-4 sm:py-5">
-                                            <div className="flex items-center gap-2">
-                                                <div className="russo text-[10px] text-amber-500 uppercase">{game?.name || '---'}</div>
-                                                <div className="text-[9px] text-slate-500 font-mono truncate max-w-[150px] uppercase">[{item.subGameType}]: {item.numbers.join(',')}</div>
+                                        <td className="p-4 sm:py-5 align-top">
+                                            <div className="flex flex-col gap-1 max-w-md">
+                                                <div className="flex items-center gap-2">
+                                                    <span className="russo text-[10px] text-amber-500 uppercase">{game?.name || '---'}</span>
+                                                    <span className="text-[9px] text-slate-400 font-mono uppercase">[{item.subGameType}]</span>
+                                                </div>
+                                                <div className="text-[11px] text-slate-200 font-mono break-words whitespace-normal leading-relaxed">
+                                                    {Array.isArray(item.numbers) ? item.numbers.join(', ') : ''}
+                                                </div>
                                             </div>
                                         </td>
                                         <td className="p-4 sm:py-5 text-right font-mono text-xs font-bold text-slate-300">

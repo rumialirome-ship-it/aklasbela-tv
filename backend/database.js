@@ -2046,10 +2046,72 @@ const findUsersByDealerId = (id) => db.prepare('SELECT id FROM users WHERE LOWER
 
 const findBetsByDealerId = (id, filter = {}) => {
     const range = resolveDateFilter(filter);
-    const rows = range.isArchiveQuery
+    const rawRows = range.isArchiveQuery
         ? db.prepare('SELECT * FROM bets WHERE LOWER(dealerId) = LOWER(?) AND timestamp >= ? AND timestamp <= ? ORDER BY timestamp DESC').all(id, range.startIso, range.endIso)
         : db.prepare('SELECT * FROM bets WHERE LOWER(dealerId) = LOWER(?) AND cycleKey = ? ORDER BY timestamp DESC').all(id, range.cycleKey);
-    return rows.map(b => ({ ...b, numbers: JSON.parse(b.numbers) }));
+    const dealerBets = rawRows.map(b => ({ ...b, numbers: JSON.parse(b.numbers) }));
+    if (dealerBets.length === 0) return [];
+
+    const gamesById = Object.fromEntries(db.prepare('SELECT * FROM games').all().map(g => [g.id, g]));
+    const betIds = dealerBets.map(b => b.id);
+    const payoutByBetId = new Map();
+    if (betIds.length > 0) {
+        const betPlaceholders = betIds.map(() => '?').join(',');
+        db.prepare(`SELECT betId, payoutAmount FROM payout_records WHERE betId IN (${betPlaceholders})`).all(...betIds)
+            .forEach(r => payoutByBetId.set(r.betId, Number(r.payoutAmount) || 0));
+    }
+
+    const cycleKeys = Array.from(new Set(dealerBets.map(b => b.cycleKey).filter(Boolean)));
+    const settlementByGameCycle = new Map();
+    if (cycleKeys.length > 0) {
+        const cyclePlaceholders = cycleKeys.map(() => '?').join(',');
+        db.prepare(`SELECT gameId, cycleKey, status, winningNumber FROM game_settlements WHERE cycleKey IN (${cyclePlaceholders})`).all(...cycleKeys)
+            .forEach(s => settlementByGameCycle.set(`${s.gameId}|${s.cycleKey}`, s));
+    }
+
+    const usersById = new Map();
+    db.prepare('SELECT id, prizeRates FROM users WHERE LOWER(dealerId) = LOWER(?)').all(id)
+        .forEach(u => {
+            try {
+                usersById.set(String(u.id).toLowerCase(), typeof u.prizeRates === 'string' ? JSON.parse(u.prizeRates) : (u.prizeRates || {}));
+            } catch (e) {
+                usersById.set(String(u.id).toLowerCase(), {});
+            }
+        });
+
+    const activeCycle = getActiveCycleWindow().activeCycleKey;
+
+    return dealerBets.map(bet => {
+        const game = gamesById[bet.gameId];
+        const settlement = bet.cycleKey ? settlementByGameCycle.get(`${bet.gameId}|${bet.cycleKey}`) : null;
+        if (settlement) {
+            if (settlement.status === 'NO_RESULT_REFUNDED') {
+                return { ...bet, payout: 0, isRefunded: true, settlementStatus: 'NO_RESULT_REFUNDED', settlementWinningNumber: null };
+            }
+            return {
+                ...bet,
+                payout: payoutByBetId.get(bet.id) || 0,
+                isRefunded: false,
+                settlementStatus: settlement.status || 'SETTLED',
+                settlementWinningNumber: settlement.winningNumber
+            };
+        }
+        if (game && game.drawStatus === 'NO_RESULT_REFUNDED' && (!bet.cycleKey || bet.cycleKey === activeCycle)) {
+            return { ...bet, payout: 0, isRefunded: true };
+        }
+        if (payoutByBetId.has(bet.id)) {
+            return { ...bet, payout: payoutByBetId.get(bet.id), isRefunded: false };
+        }
+        if (!game || game.payoutsApproved || !game.winningNumber || game.winningNumber.endsWith('_') || (bet.cycleKey && bet.cycleKey !== activeCycle)) {
+            return { ...bet, payout: 0, isRefunded: false };
+        }
+        const { winningStake } = getMatchingNumbersAndStakeForBet(bet, game);
+        const uPrizeRates = usersById.get(String(bet.userId || '').toLowerCase());
+        const payout = winningStake > 0
+            ? Math.round(winningStake * getEffectiveMultiplier(bet.subGameType, uPrizeRates) * 100) / 100
+            : 0;
+        return { ...bet, payout, isRefunded: false };
+    });
 };
 
 const getBetsByDate = (filter = {}) => {

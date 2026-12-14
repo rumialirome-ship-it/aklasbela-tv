@@ -482,10 +482,29 @@ const DealerPanel: React.FC<DealerPanelProps> = ({ dealer, users, onSaveUser, on
 
   const tabs = [
     { id: 'users', label: 'Users', icon: Icons.userGroup },
+    { id: 'monitor', label: 'Monitor', icon: Icons.eye },
     { id: 'terminal', label: 'Terminal', icon: Icons.clipboardList },
     { id: 'wallet', label: 'Wallet', icon: Icons.wallet },
     { id: 'history', label: 'History', icon: Icons.bookOpen },
   ];
+
+  const userStatsById = useMemo(() => {
+    const map = new Map<string, { played: number; userComm: number; dealerComm: number; won: number; betsCount: number }>();
+    (Array.isArray(bets) ? bets : []).forEach((b: Bet) => {
+      const key = String(b.userId || '').toLowerCase();
+      const prev = map.get(key) || { played: 0, userComm: 0, dealerComm: 0, won: 0, betsCount: 0 };
+      const isRef = Boolean(b.isRefunded || b.settlementStatus === 'NO_RESULT_REFUNDED');
+      prev.betsCount += 1;
+      if (!isRef) {
+        prev.played = Math.round((prev.played + (Number(b.totalAmount) || 0)) * 100) / 100;
+        prev.userComm = Math.round((prev.userComm + (Number(b.userCommission) || 0)) * 100) / 100;
+        prev.dealerComm = Math.round((prev.dealerComm + (Number(b.dealerCommission) || 0)) * 100) / 100;
+        prev.won = Math.round((prev.won + (Number(b.payout) || 0)) * 100) / 100;
+      }
+      map.set(key, prev);
+    });
+    return map;
+  }, [bets]);
 
   if (!dealer) return <div className="p-8 text-center text-slate-400">Loading dealer profile...</div>;
 
@@ -494,10 +513,15 @@ const DealerPanel: React.FC<DealerPanelProps> = ({ dealer, users, onSaveUser, on
       {toast && <Toast message={toast.msg} type={toast.type} onClose={() => setToast(null)} />}
       
       <div className="flex flex-col md:flex-row justify-between items-start md:items-center mb-6 sm:mb-8 gap-4">
-          <h2 className="text-2xl sm:text-3xl font-black text-emerald-400 uppercase tracking-tighter">Dealer Panel</h2>
+          <div>
+              <h2 className="text-2xl sm:text-3xl font-black text-emerald-400 uppercase tracking-tighter">Dealer Panel</h2>
+              <p className="text-[11px] font-mono text-slate-400 mt-0.5 tabular-nums">
+                  Wallet: <strong className="text-emerald-400">PKR {(safeDealer.wallet || 0).toLocaleString(undefined, { minimumFractionDigits: 2 })}</strong> · Dealer Comm: <strong className="text-amber-400">{safeDealer.commissionRate ?? 0}%</strong>
+              </p>
+          </div>
           <div className="bg-slate-800/50 p-1 rounded-lg flex items-center space-x-1 border border-slate-700 w-full md:w-auto overflow-x-auto no-scrollbar">
             {tabs.map(tab => (
-                <button key={tab.id} onClick={() => setActiveTab(tab.id)} className={`shrink-0 flex items-center space-x-2 py-2 px-3 sm:px-4 text-[10px] sm:text-xs font-black uppercase tracking-widest rounded-md transition-all ${activeTab === tab.id ? 'bg-emerald-600 text-white shadow-lg' : 'text-slate-400 hover:bg-slate-700 hover:text-white'}`}>
+                <button key={tab.id} type="button" onClick={() => setActiveTab(tab.id)} className={`shrink-0 whitespace-nowrap flex items-center space-x-2 py-2 px-3 sm:px-4 text-[10px] sm:text-xs font-black uppercase tracking-widest rounded-md transition-all ${activeTab === tab.id ? 'bg-emerald-600 text-white shadow-lg' : 'text-slate-400 hover:bg-slate-700 hover:text-white'}`}>
                     {tab.icon} <span>{tab.label}</span>
                 </button>
             ))}
@@ -519,11 +543,12 @@ const DealerPanel: React.FC<DealerPanelProps> = ({ dealer, users, onSaveUser, on
 
           <div className="bg-slate-800/40 rounded-xl overflow-hidden border border-slate-700 backdrop-blur-sm shadow-2xl">
             <div className="overflow-x-auto mobile-scroll-x">
-                <table className="w-full text-left min-w-[800px]">
+                <table className="w-full text-left min-w-[860px]">
                     <thead className="bg-slate-800/80 border-b border-slate-700">
                         <tr>
                             <th className="p-4 text-[10px] font-black uppercase tracking-widest text-slate-500">Account Info</th>
                             <th className="p-4 text-[10px] font-black uppercase tracking-widest text-slate-500">Location</th>
+                            <th className="p-4 text-[10px] font-black uppercase tracking-widest text-slate-500">User Comm % / Earned</th>
                             <th className="p-4 text-[10px] font-black uppercase tracking-widest text-slate-500 text-right">Balance (PKR)</th>
                             <th className="p-4 text-[10px] font-black uppercase tracking-widest text-slate-500 text-center">Status</th>
                             <th className="p-4 text-[10px] font-black uppercase tracking-widest text-slate-500 text-right">Actions</th>
@@ -531,10 +556,12 @@ const DealerPanel: React.FC<DealerPanelProps> = ({ dealer, users, onSaveUser, on
                     </thead>
                     <tbody className="divide-y divide-slate-800">
                         {!isLoaded ? (
-                            <tr><td colSpan={5} className="p-12 text-center text-slate-500 font-bold animate-pulse text-xs uppercase tracking-widest">Synchronizing Encrypted Data...</td></tr>
+                            <tr><td colSpan={6} className="p-12 text-center text-slate-500 font-bold animate-pulse text-xs uppercase tracking-widest">Synchronizing Encrypted Data...</td></tr>
                         ) : dealerUsers.length === 0 ? (
-                            <tr><td colSpan={5} className="p-12 text-center text-slate-500 font-bold text-xs uppercase tracking-widest">No users found in your network.</td></tr>
-                        ) : dealerUsers.map(user => (
+                            <tr><td colSpan={6} className="p-12 text-center text-slate-500 font-bold text-xs uppercase tracking-widest">No users found in your network.</td></tr>
+                        ) : dealerUsers.map(user => {
+                            const uStats = userStatsById.get(String(user.id || '').toLowerCase()) || { played: 0, userComm: 0, dealerComm: 0, won: 0, betsCount: 0 };
+                            return (
                             <tr key={user.id} className="hover:bg-slate-700/20 transition-all">
                                 <td className="p-4">
                                     <div className="font-bold text-white text-sm">{user.name}</div>
@@ -548,8 +575,20 @@ const DealerPanel: React.FC<DealerPanelProps> = ({ dealer, users, onSaveUser, on
                                     <div className="text-xs text-slate-300 font-semibold">{user.area || '-'}</div>
                                     <div className="text-[10px] text-slate-500 font-mono">{user.contact || '-'}</div>
                                 </td>
+                                <td className="p-4 font-mono tabular-nums">
+                                    <div className="flex items-center gap-2">
+                                        <span className="text-xs font-black text-sky-400">{user.commissionRate ?? 0}%</span>
+                                        <span className="text-[10px] text-slate-400">Rate</span>
+                                    </div>
+                                    <div className="text-[11px] text-emerald-400 font-bold mt-0.5">
+                                        Comm: PKR {uStats.userComm.toLocaleString(undefined, { maximumFractionDigits: 2 })}
+                                    </div>
+                                    <div className="text-[9px] text-slate-400 mt-0.5">
+                                        2D ×{user.prizeRates?.twoDigit ?? 900} · 1D ×{user.prizeRates?.oneDigitOpen ?? 90}
+                                    </div>
+                                </td>
                                 <td className="p-4 text-right">
-                                    <div className="font-mono text-emerald-400 font-bold text-sm">{user.wallet.toLocaleString(undefined, {minimumFractionDigits: 2})}</div>
+                                    <div className="font-mono text-emerald-400 font-bold text-sm tabular-nums">{user.wallet.toLocaleString(undefined, {minimumFractionDigits: 2})}</div>
                                     <div className="text-[9px] text-slate-500 uppercase tracking-tighter">Current Funds</div>
                                 </td>
                                 <td className="p-4 text-center">
@@ -575,7 +614,8 @@ const DealerPanel: React.FC<DealerPanelProps> = ({ dealer, users, onSaveUser, on
                                     />
                                 </td>
                             </tr>
-                        ))}
+                            );
+                        })}
                     </tbody>
                 </table>
             </div>
@@ -591,6 +631,7 @@ const DealerPanel: React.FC<DealerPanelProps> = ({ dealer, users, onSaveUser, on
         </div>
       )}
 
+      {activeTab === 'monitor' && <div className="animate-fade-in"><DealerMonitorView dealer={safeDealer as Dealer} users={safeUsers} games={games} bets={bets} fetchWithAuth={fetchWithAuth} /></div>}
       {activeTab === 'terminal' && <div className="animate-fade-in"><BettingTerminalView users={safeUsers} games={games} placeBetAsDealer={placeBetAsDealer} showToast={showToast} /></div>}
       {activeTab === 'wallet' && <div className="animate-fade-in"><WalletView dealer={safeDealer as Dealer} fetchWithAuth={fetchWithAuth} /></div>}
       {activeTab === 'history' && <div className="animate-fade-in"><BetHistoryView bets={bets} games={games} users={safeUsers} fetchWithAuth={fetchWithAuth} /></div>}
@@ -848,6 +889,414 @@ const UserTransactionForm: React.FC<{ users: User[]; onTransaction: (userId: str
     );
 };
 
+const DealerMonitorView: React.FC<{
+    dealer: Dealer;
+    users: User[];
+    games: Game[];
+    bets: Bet[];
+    fetchWithAuth: (url: string, options?: RequestInit) => Promise<Response>;
+}> = ({ dealer, users, games, bets, fetchWithAuth }) => {
+    const [selectedDate, setSelectedDate] = useState('');
+    const [gameFilter, setGameFilter] = useState('ALL');
+    const [searchTerm, setSearchTerm] = useState('');
+    const [archiveBets, setArchiveBets] = useState<Bet[] | null>(null);
+    const [isLoadingArchive, setIsLoadingArchive] = useState(false);
+
+    useEffect(() => {
+        let cancelled = false;
+        if (!selectedDate) {
+            setArchiveBets(null);
+            setIsLoadingArchive(false);
+            return;
+        }
+        const load = async () => {
+            setIsLoadingArchive(true);
+            try {
+                const res = await fetchWithAuth(`/api/dealer/bets?${buildDateQuery(selectedDate)}`);
+                const data = await res.json();
+                if (!cancelled) {
+                    setArchiveBets((data.bets || []).map((b: any) => ({ ...b, timestamp: new Date(b.timestamp) })));
+                }
+            } catch (e) {
+                if (!cancelled) setArchiveBets([]);
+            } finally {
+                if (!cancelled) setIsLoadingArchive(false);
+            }
+        };
+        load();
+        return () => { cancelled = true; };
+    }, [selectedDate, fetchWithAuth]);
+
+    const sourceBets = selectedDate ? (archiveBets || []) : (Array.isArray(bets) ? bets : []);
+    const gamesById = useMemo(() => new Map<string, Game>((games || []).map(g => [g.id, g])), [games]);
+    const usersById = useMemo(() => new Map<string, User>((users || []).map(u => [String(u.id).toLowerCase(), u])), [users]);
+    const q = searchTerm.trim().toLowerCase();
+
+    const scopedBets = useMemo(() => {
+        return [...sourceBets]
+            .sort((a, b) => new Date(b.timestamp).getTime() - new Date(a.timestamp).getTime())
+            .filter(b => {
+                const g = gamesById.get(b.gameId);
+                if (gameFilter !== 'ALL' && g?.name !== gameFilter) return false;
+                if (!q) return true;
+                const u = usersById.get(String(b.userId || '').toLowerCase());
+                return (
+                    (u?.name || '').toLowerCase().includes(q) ||
+                    (b.userId || '').toLowerCase().includes(q) ||
+                    (g?.name || '').toLowerCase().includes(q) ||
+                    (b.numbers || []).some(n => n.toLowerCase().includes(q))
+                );
+            });
+    }, [sourceBets, gamesById, usersById, gameFilter, q]);
+
+    const kpis = useMemo(() => {
+        let collection = 0;
+        let dealerComm = 0;
+        let userComm = 0;
+        let prizesWon = 0;
+        let winningTickets = 0;
+        scopedBets.forEach(b => {
+            const g = gamesById.get(b.gameId);
+            const isRef = Boolean(b.isRefunded || b.settlementStatus === 'NO_RESULT_REFUNDED' || (!b.settlementStatus && !selectedDate && g?.drawStatus === 'NO_RESULT_REFUNDED'));
+            if (isRef) return;
+            collection += Number(b.totalAmount) || 0;
+            dealerComm += Number(b.dealerCommission) || 0;
+            userComm += Number(b.userCommission) || 0;
+            const win = Number(b.payout) || 0;
+            if (win > 0) {
+                prizesWon += win;
+                winningTickets += 1;
+            }
+        });
+        const netComm = dealerComm - userComm;
+        return {
+            collection: Math.round(collection * 100) / 100,
+            dealerComm: Math.round(dealerComm * 100) / 100,
+            userComm: Math.round(userComm * 100) / 100,
+            prizesWon: Math.round(prizesWon * 100) / 100,
+            netComm: Math.round(netComm * 100) / 100,
+            winningTickets
+        };
+    }, [scopedBets, gamesById, selectedDate]);
+
+    const userMonitorRows = useMemo(() => {
+        return (users || [])
+            .map(u => {
+                const uKey = String(u.id).toLowerCase();
+                const uBets = scopedBets.filter(b => String(b.userId || '').toLowerCase() === uKey);
+                let played = 0;
+                let userComm = 0;
+                let dealerComm = 0;
+                let won = 0;
+                uBets.forEach(b => {
+                    const g = gamesById.get(b.gameId);
+                    const isRef = Boolean(b.isRefunded || b.settlementStatus === 'NO_RESULT_REFUNDED' || (!b.settlementStatus && !selectedDate && g?.drawStatus === 'NO_RESULT_REFUNDED'));
+                    if (isRef) return;
+                    played += Number(b.totalAmount) || 0;
+                    userComm += Number(b.userCommission) || 0;
+                    dealerComm += Number(b.dealerCommission) || 0;
+                    won += Number(b.payout) || 0;
+                });
+                return {
+                    user: u,
+                    betsCount: uBets.length,
+                    played: Math.round(played * 100) / 100,
+                    userComm: Math.round(userComm * 100) / 100,
+                    dealerComm: Math.round(dealerComm * 100) / 100,
+                    won: Math.round(won * 100) / 100
+                };
+            })
+            .filter(row => {
+                if (!q) return true;
+                return row.user.name.toLowerCase().includes(q) || row.user.id.toLowerCase().includes(q) || row.betsCount > 0;
+            })
+            .sort((a, b) => b.won - a.won || b.played - a.played);
+    }, [users, scopedBets, gamesById, selectedDate, q]);
+
+    const marketRows = useMemo(() => {
+        return (games || [])
+            .filter(g => gameFilter === 'ALL' || g.name === gameFilter)
+            .map(g => {
+                const gBets = scopedBets.filter(b => b.gameId === g.id);
+                let played = 0;
+                let dealerComm = 0;
+                let userComm = 0;
+                let won = 0;
+                gBets.forEach(b => {
+                    const isRef = Boolean(b.isRefunded || b.settlementStatus === 'NO_RESULT_REFUNDED' || (!b.settlementStatus && !selectedDate && g.drawStatus === 'NO_RESULT_REFUNDED'));
+                    if (isRef) return;
+                    played += Number(b.totalAmount) || 0;
+                    dealerComm += Number(b.dealerCommission) || 0;
+                    userComm += Number(b.userCommission) || 0;
+                    won += Number(b.payout) || 0;
+                });
+                const statusLabel = g.drawStatus === 'NO_RESULT_REFUNDED'
+                    ? 'REFUNDED'
+                    : g.payoutsApproved
+                        ? 'SETTLED'
+                        : g.winningNumber?.endsWith('_')
+                            ? 'OPEN DRAWN'
+                            : g.isMarketOpen
+                                ? 'OPEN'
+                                : 'CLOSED';
+                return {
+                    game: g,
+                    statusLabel,
+                    betsCount: gBets.length,
+                    played: Math.round(played * 100) / 100,
+                    dealerComm: Math.round(dealerComm * 100) / 100,
+                    userComm: Math.round(userComm * 100) / 100,
+                    won: Math.round(won * 100) / 100
+                };
+            });
+    }, [games, gameFilter, scopedBets, selectedDate]);
+
+    return (
+        <div className="space-y-6">
+            <div className="bg-slate-800/50 border border-slate-700 rounded-2xl p-4 flex flex-wrap items-center justify-between gap-3">
+                <div className="flex flex-wrap items-center gap-2.5">
+                    <span className={`px-3 py-1 rounded-full text-[10px] font-black uppercase tracking-widest border ${
+                        selectedDate
+                            ? 'bg-cyan-500/10 text-cyan-400 border-cyan-500/20'
+                            : 'bg-emerald-500/10 text-emerald-400 border-emerald-500/20'
+                    }`}>
+                        {selectedDate ? `Archive: ${selectedDate}` : 'Live Dealer Monitor'}
+                    </span>
+                    <span className="text-[11px] font-mono text-slate-400">
+                        All clients, commission %, market draws, and winners in one tab
+                    </span>
+                    {isLoadingArchive && (
+                        <span className="text-[10px] font-mono text-amber-400 animate-pulse">Loading date records...</span>
+                    )}
+                </div>
+                <div className="flex flex-wrap items-center gap-2 w-full sm:w-auto">
+                    <input
+                        type="text"
+                        value={searchTerm}
+                        onChange={e => setSearchTerm(e.target.value)}
+                        placeholder="Search user, game, #..."
+                        className="flex-1 sm:w-44 bg-slate-900 border border-slate-700 rounded-xl px-3 py-2 text-xs text-white focus:outline-none focus:border-emerald-500"
+                    />
+                    <select
+                        value={gameFilter}
+                        onChange={e => setGameFilter(e.target.value)}
+                        className="bg-slate-900 border border-slate-700 rounded-xl px-3 py-2 text-xs text-white font-bold uppercase tracking-wider focus:outline-none"
+                        aria-label="Filter dealer monitor by market"
+                    >
+                        <option value="ALL">All Markets</option>
+                        {(games || []).map(g => (
+                            <option key={g.id} value={g.name}>{g.name}</option>
+                        ))}
+                    </select>
+                    <input
+                        type="date"
+                        max={getTodayDateString()}
+                        value={selectedDate}
+                        onChange={e => setSelectedDate(e.target.value)}
+                        className="bg-slate-900 border border-slate-700 rounded-xl px-3 py-2 text-xs text-white focus:outline-none"
+                        aria-label="Filter dealer monitor by date"
+                    />
+                    {(selectedDate || gameFilter !== 'ALL' || searchTerm) && (
+                        <button
+                            type="button"
+                            onClick={() => { setSelectedDate(''); setGameFilter('ALL'); setSearchTerm(''); }}
+                            className="px-3.5 py-2 rounded-xl bg-slate-700 hover:bg-slate-600 text-white text-[10px] font-black uppercase tracking-widest"
+                        >
+                            Reset
+                        </button>
+                    )}
+                </div>
+            </div>
+
+            <div className="grid grid-cols-2 sm:grid-cols-3 lg:grid-cols-6 gap-3">
+                <div className="bg-slate-800/50 border border-slate-700 rounded-2xl p-4">
+                    <p className="text-[9px] font-black text-slate-400 uppercase tracking-widest mb-1">Dealer Wallet</p>
+                    <p className="text-lg sm:text-xl font-black text-emerald-400 font-mono tabular-nums">PKR {(dealer.wallet || 0).toLocaleString()}</p>
+                    <p className="text-[10px] font-mono text-slate-400 mt-0.5">{users.length} user(s)</p>
+                </div>
+                <div className="bg-slate-800/50 border border-slate-700 rounded-2xl p-4">
+                    <p className="text-[9px] font-black text-slate-400 uppercase tracking-widest mb-1">Clients Played</p>
+                    <p className="text-lg sm:text-xl font-black text-white font-mono tabular-nums">PKR {kpis.collection.toLocaleString()}</p>
+                    <p className="text-[10px] font-mono text-slate-400 mt-0.5 tabular-nums">{scopedBets.length} ticket(s)</p>
+                </div>
+                <div className="bg-slate-800/50 border border-slate-700 rounded-2xl p-4">
+                    <p className="text-[9px] font-black text-slate-400 uppercase tracking-widest mb-1">Dealer Comm ({dealer.commissionRate ?? 0}%)</p>
+                    <p className="text-lg sm:text-xl font-black text-amber-400 font-mono tabular-nums">PKR {kpis.dealerComm.toLocaleString()}</p>
+                    <p className="text-[10px] font-mono text-slate-400 mt-0.5">Earned from Admin</p>
+                </div>
+                <div className="bg-slate-800/50 border border-slate-700 rounded-2xl p-4">
+                    <p className="text-[9px] font-black text-slate-400 uppercase tracking-widest mb-1">User Comm Given</p>
+                    <p className="text-lg sm:text-xl font-black text-sky-400 font-mono tabular-nums">PKR {kpis.userComm.toLocaleString()}</p>
+                    <p className="text-[10px] font-mono text-slate-400 mt-0.5">Per user rate %</p>
+                </div>
+                <div className="bg-slate-800/50 border border-emerald-500/30 rounded-2xl p-4">
+                    <p className="text-[9px] font-black text-emerald-400 uppercase tracking-widest mb-1">Clients Won</p>
+                    <p className="text-lg sm:text-xl font-black text-emerald-400 font-mono tabular-nums">PKR {kpis.prizesWon.toLocaleString()}</p>
+                    <p className="text-[10px] font-mono text-slate-400 mt-0.5 tabular-nums">{kpis.winningTickets} win(s)</p>
+                </div>
+                <div className="bg-slate-800/50 border border-slate-700 rounded-2xl p-4">
+                    <p className="text-[9px] font-black text-slate-400 uppercase tracking-widest mb-1">Net Dealer Comm</p>
+                    <p className={`text-lg sm:text-xl font-black font-mono tabular-nums ${kpis.netComm >= 0 ? 'text-emerald-400' : 'text-red-400'}`}>
+                        PKR {kpis.netComm.toLocaleString()}
+                    </p>
+                    <p className="text-[10px] font-mono text-slate-400 mt-0.5">Dealer - User Comm</p>
+                </div>
+            </div>
+
+            <div className="grid grid-cols-1 xl:grid-cols-2 gap-6">
+                <div className="bg-slate-800/40 rounded-2xl border border-slate-700 overflow-hidden">
+                    <div className="p-4 sm:p-5 border-b border-slate-700 flex flex-wrap justify-between items-center gap-2">
+                        <h3 className="text-xs sm:text-sm font-black text-emerald-400 uppercase tracking-widest">User Commission % &amp; Performance</h3>
+                        <span className="text-[10px] font-mono text-slate-400">{userMonitorRows.length} user(s)</span>
+                    </div>
+                    <div className="overflow-x-auto max-h-[360px] overflow-y-auto">
+                        <table className="w-full text-left min-w-[600px]">
+                            <thead className="bg-slate-800/80 sticky top-0">
+                                <tr>
+                                    <th className="p-3.5 text-[9px] font-black text-slate-400 uppercase tracking-widest">User</th>
+                                    <th className="p-3.5 text-[9px] font-black text-slate-400 uppercase tracking-widest text-right">Comm %</th>
+                                    <th className="p-3.5 text-[9px] font-black text-slate-400 uppercase tracking-widest text-right">User Got</th>
+                                    <th className="p-3.5 text-[9px] font-black text-slate-400 uppercase tracking-widest text-right">Played</th>
+                                    <th className="p-3.5 text-[9px] font-black text-slate-400 uppercase tracking-widest text-right">Won</th>
+                                    <th className="p-3.5 text-[9px] font-black text-slate-400 uppercase tracking-widest text-right">Balance</th>
+                                </tr>
+                            </thead>
+                            <tbody className="divide-y divide-slate-800 font-mono text-xs tabular-nums">
+                                {userMonitorRows.map(({ user, betsCount, played, userComm, won }) => (
+                                    <tr key={user.id} className="hover:bg-slate-700/20">
+                                        <td className="p-3.5">
+                                            <p className="text-white font-bold uppercase">{user.name}</p>
+                                            <p className="text-[10px] text-slate-500">{user.id} · {betsCount} bet(s)</p>
+                                        </td>
+                                        <td className="p-3.5 text-right font-black text-sky-400">{user.commissionRate ?? 0}%</td>
+                                        <td className="p-3.5 text-right text-amber-400 font-bold">PKR {userComm.toLocaleString()}</td>
+                                        <td className="p-3.5 text-right text-slate-200">PKR {played.toLocaleString()}</td>
+                                        <td className="p-3.5 text-right text-emerald-400 font-black">PKR {won.toLocaleString()}</td>
+                                        <td className="p-3.5 text-right text-white">PKR {(user.wallet || 0).toLocaleString()}</td>
+                                    </tr>
+                                ))}
+                                {userMonitorRows.length === 0 && (
+                                    <tr><td colSpan={6} className="p-10 text-center text-slate-500 uppercase tracking-widest">No matching users</td></tr>
+                                )}
+                            </tbody>
+                        </table>
+                    </div>
+                </div>
+
+                <div className="bg-slate-800/40 rounded-2xl border border-slate-700 overflow-hidden">
+                    <div className="p-4 sm:p-5 border-b border-slate-700 flex flex-wrap justify-between items-center gap-2">
+                        <h3 className="text-xs sm:text-sm font-black text-white uppercase tracking-widest">Markets Live Status &amp; Volume</h3>
+                        <span className="text-[10px] font-mono text-slate-400">{marketRows.length} market(s)</span>
+                    </div>
+                    <div className="overflow-x-auto max-h-[360px] overflow-y-auto">
+                        <table className="w-full text-left min-w-[560px]">
+                            <thead className="bg-slate-800/80 sticky top-0">
+                                <tr>
+                                    <th className="p-3.5 text-[9px] font-black text-slate-400 uppercase tracking-widest">Market</th>
+                                    <th className="p-3.5 text-[9px] font-black text-slate-400 uppercase tracking-widest">Status</th>
+                                    <th className="p-3.5 text-[9px] font-black text-slate-400 uppercase tracking-widest">Result</th>
+                                    <th className="p-3.5 text-[9px] font-black text-slate-400 uppercase tracking-widest text-right">Played</th>
+                                    <th className="p-3.5 text-[9px] font-black text-slate-400 uppercase tracking-widest text-right">D. Comm</th>
+                                    <th className="p-3.5 text-[9px] font-black text-slate-400 uppercase tracking-widest text-right">Won</th>
+                                </tr>
+                            </thead>
+                            <tbody className="divide-y divide-slate-800 font-mono text-xs tabular-nums">
+                                {marketRows.map(({ game, statusLabel, betsCount, played, dealerComm, won }) => (
+                                    <tr key={game.id} className="hover:bg-slate-700/20">
+                                        <td className="p-3.5">
+                                            <p className="text-white font-bold uppercase">{game.name}</p>
+                                            <p className="text-[10px] text-slate-500">{formatTime12h(game.drawTime)} · {betsCount} bets</p>
+                                        </td>
+                                        <td className="p-3.5">
+                                            <span className={`text-[10px] font-black uppercase ${
+                                                statusLabel === 'SETTLED' ? 'text-emerald-400' :
+                                                statusLabel === 'OPEN' ? 'text-amber-400' :
+                                                statusLabel === 'REFUNDED' ? 'text-sky-400' :
+                                                statusLabel === 'OPEN DRAWN' ? 'text-purple-400' :
+                                                'text-slate-400'
+                                            }`}>{statusLabel}</span>
+                                        </td>
+                                        <td className="p-3.5 font-black text-amber-400">{game.winningNumber || (statusLabel === 'REFUNDED' ? 'REFUND' : 'PENDING')}</td>
+                                        <td className="p-3.5 text-right text-white">PKR {played.toLocaleString()}</td>
+                                        <td className="p-3.5 text-right text-amber-400">PKR {dealerComm.toLocaleString()}</td>
+                                        <td className="p-3.5 text-right text-emerald-400 font-bold">PKR {won.toLocaleString()}</td>
+                                    </tr>
+                                ))}
+                            </tbody>
+                        </table>
+                    </div>
+                </div>
+            </div>
+
+            <div className="bg-slate-800/40 rounded-2xl border border-slate-700 overflow-hidden">
+                <div className="p-4 sm:p-5 border-b border-slate-700 flex flex-wrap justify-between items-center gap-2">
+                    <h3 className="text-xs sm:text-sm font-black text-white uppercase tracking-widest">All Client Bets &amp; Outcomes (Full Numbers)</h3>
+                    <span className="text-[10px] font-mono text-slate-400 tabular-nums">Showing {Math.min(scopedBets.length, 200)} of {scopedBets.length}</span>
+                </div>
+                <div className="overflow-x-auto max-h-[420px] overflow-y-auto">
+                    <table className="w-full text-left min-w-[740px]">
+                        <thead className="bg-slate-800/80 sticky top-0">
+                            <tr>
+                                <th className="p-3.5 text-[9px] font-black text-slate-400 uppercase tracking-widest">Time</th>
+                                <th className="p-3.5 text-[9px] font-black text-slate-400 uppercase tracking-widest">User</th>
+                                <th className="p-3.5 text-[9px] font-black text-slate-400 uppercase tracking-widest">Game / Type &amp; Full Numbers</th>
+                                <th className="p-3.5 text-[9px] font-black text-slate-400 uppercase tracking-widest text-right">Stake</th>
+                                <th className="p-3.5 text-[9px] font-black text-slate-400 uppercase tracking-widest text-right">User Comm</th>
+                                <th className="p-3.5 text-[9px] font-black text-slate-400 uppercase tracking-widest text-right">Prize / Status</th>
+                            </tr>
+                        </thead>
+                        <tbody className="divide-y divide-slate-800 font-mono text-xs tabular-nums">
+                            {scopedBets.slice(0, 200).map(bet => {
+                                const u = usersById.get(String(bet.userId || '').toLowerCase());
+                                const g = gamesById.get(bet.gameId);
+                                const isRef = Boolean(bet.isRefunded || bet.settlementStatus === 'NO_RESULT_REFUNDED' || (!bet.settlementStatus && !selectedDate && g?.drawStatus === 'NO_RESULT_REFUNDED'));
+                                const payout = isRef ? 0 : (Number(bet.payout) || 0);
+                                const isPending = !isRef && !bet.settlementStatus && (!g?.winningNumber || g.winningNumber.endsWith('_'));
+                                return (
+                                    <tr key={bet.id} className="hover:bg-slate-700/20">
+                                        <td className="p-3.5 text-slate-400 whitespace-nowrap align-top">{new Date(bet.timestamp).toLocaleTimeString()}</td>
+                                        <td className="p-3.5 align-top">
+                                            <p className="text-white font-bold uppercase">{u?.name || bet.userId}</p>
+                                            <p className="text-[10px] text-slate-500">{u ? `${u.commissionRate ?? 0}% comm` : bet.userId}</p>
+                                        </td>
+                                        <td className="p-3.5 align-top">
+                                            <div className="flex items-center gap-2">
+                                                <span className="text-sky-400 font-bold uppercase">{g?.name || 'Game'}</span>
+                                                <span className="text-[10px] text-slate-400">[{bet.subGameType}]</span>
+                                            </div>
+                                            <div className="text-[11px] text-slate-200 break-words whitespace-normal max-w-md leading-relaxed mt-0.5">
+                                                {Array.isArray(bet.numbers) ? bet.numbers.join(', ') : ''}
+                                            </div>
+                                        </td>
+                                        <td className="p-3.5 text-right text-white font-bold align-top">PKR {(bet.totalAmount || 0).toLocaleString()}</td>
+                                        <td className="p-3.5 text-right text-sky-400 align-top">
+                                            {!isRef && Number(bet.userCommission) > 0 ? `+PKR ${Number(bet.userCommission).toFixed(2)}` : '-'}
+                                        </td>
+                                        <td className="p-3.5 text-right font-bold align-top">
+                                            {isRef ? (
+                                                <span className="text-sky-400">Refunded</span>
+                                            ) : payout > 0 ? (
+                                                <span className="text-emerald-400">WON +PKR {payout.toLocaleString()}</span>
+                                            ) : isPending ? (
+                                                <span className="text-amber-400">Live</span>
+                                            ) : (
+                                                <span className="text-slate-500">Closed</span>
+                                            )}
+                                        </td>
+                                    </tr>
+                                );
+                            })}
+                            {scopedBets.length === 0 && (
+                                <tr><td colSpan={6} className="p-10 text-center text-slate-500 uppercase tracking-widest">No bets matching monitor filters</td></tr>
+                            )}
+                        </tbody>
+                    </table>
+                </div>
+            </div>
+        </div>
+    );
+};
+
 const BetHistoryView: React.FC<{ bets: Bet[], games: Game[], users: User[], fetchWithAuth: (url: string, options?: RequestInit) => Promise<Response> }> = ({ bets, games, users, fetchWithAuth }) => {
     const [selectedDate, setSelectedDate] = useState('');
     const [archiveBets, setArchiveBets] = useState<Bet[] | null>(null);
@@ -881,11 +1330,17 @@ const BetHistoryView: React.FC<{ bets: Bet[], games: Game[], users: User[], fetc
 
     const filteredBets = useMemo(() => {
         const source = selectedDate ? (archiveBets || []) : (Array.isArray(bets) ? bets : []);
+        const q = searchTerm.trim().toLowerCase();
         return source.filter(bet => {
-            if (searchTerm.trim()) {
+            if (q) {
                 const user = users.find(u => u.id === bet.userId);
                 const game = games.find(g => g.id === bet.gameId);
-                return user?.name.toLowerCase().includes(searchTerm.toLowerCase()) || game?.name.toLowerCase().includes(searchTerm.toLowerCase()) || user?.id.toLowerCase().includes(searchTerm.toLowerCase());
+                return (
+                    (user?.name || '').toLowerCase().includes(q) ||
+                    (game?.name || '').toLowerCase().includes(q) ||
+                    (user?.id || '').toLowerCase().includes(q) ||
+                    (bet.numbers || []).some(n => n.toLowerCase().includes(q))
+                );
             }
             return true;
         }).sort((a, b) => new Date(b.timestamp).getTime() - new Date(a.timestamp).getTime());
@@ -903,19 +1358,19 @@ const BetHistoryView: React.FC<{ bets: Bet[], games: Game[], users: User[], fetc
                 </span>
                 <div className="grid grid-cols-1 sm:grid-cols-3 gap-3 flex-grow lg:max-w-2xl">
                     <input type="date" max={getTodayDateString()} value={selectedDate} onChange={e => setSelectedDate(e.target.value)} className="bg-slate-900 text-white p-2 rounded-xl text-[10px] border border-slate-700 font-bold uppercase tracking-widest" aria-label="Filter history by date" />
-                    <input type="text" value={searchTerm} onChange={e => setSearchTerm(e.target.value)} placeholder="Filter History..." className="bg-slate-900 text-white p-2 rounded-xl text-[10px] border border-slate-700 font-bold uppercase tracking-widest" />
+                    <input type="text" value={searchTerm} onChange={e => setSearchTerm(e.target.value)} placeholder="Search user, game, #..." className="bg-slate-900 text-white p-2 rounded-xl text-[10px] border border-slate-700 font-bold uppercase tracking-widest" />
                     <button onClick={() => {setSelectedDate(''); setSearchTerm('');}} className="bg-slate-700 text-white p-2 rounded-xl font-black text-[10px] uppercase tracking-widest hover:bg-slate-600 transition-all">Current Cycle</button>
                 </div>
             </div>
             <div className="bg-slate-800/40 rounded-2xl overflow-hidden border border-slate-700 shadow-2xl overflow-x-auto">
-                <table className="w-full text-left min-w-[700px]">
+                <table className="w-full text-left min-w-[740px]">
                     <thead className="bg-slate-800/80 border-b border-slate-700">
                         <tr>
                             <th className="p-4 text-[10px] text-slate-500 font-black uppercase tracking-widest">Time</th>
                             <th className="p-4 text-[10px] text-slate-500 font-black uppercase tracking-widest">Player</th>
-                            <th className="p-4 text-[10px] text-slate-500 font-black uppercase tracking-widest">Game</th>
-                            <th className="p-4 text-[10px] text-slate-500 font-black uppercase tracking-widest">Details</th>
-                            <th className="p-4 text-[10px] text-slate-500 font-black uppercase tracking-widest text-right">Stake</th>
+                            <th className="p-4 text-[10px] text-slate-500 font-black uppercase tracking-widest">Game / Type &amp; Full Numbers</th>
+                            <th className="p-4 text-[10px] text-slate-500 font-black uppercase tracking-widest text-right">Stake / Comm</th>
+                            <th className="p-4 text-[10px] text-slate-500 font-black uppercase tracking-widest text-right">Prize / Status</th>
                         </tr>
                     </thead>
                     <tbody className="divide-y divide-slate-800">
@@ -923,15 +1378,48 @@ const BetHistoryView: React.FC<{ bets: Bet[], games: Game[], users: User[], fetc
                             <tr><td colSpan={5} className="p-10 text-center text-cyan-400 font-bold text-xs uppercase tracking-widest animate-pulse">Loading bets for {selectedDate}...</td></tr>
                         ) : filteredBets.length === 0 ? (
                             <tr><td colSpan={5} className="p-10 text-center text-slate-500 text-xs font-bold uppercase tracking-widest">{selectedDate ? `No bets recorded on ${selectedDate}` : 'No bets in current daily cycle yet'}</td></tr>
-                        ) : filteredBets.map(bet => (
+                        ) : filteredBets.map(bet => {
+                            const player = users.find(u => u.id === bet.userId);
+                            const game = games.find(g => g.id === bet.gameId);
+                            const isRef = Boolean(bet.isRefunded || bet.settlementStatus === 'NO_RESULT_REFUNDED' || (!bet.settlementStatus && !selectedDate && game?.drawStatus === 'NO_RESULT_REFUNDED'));
+                            const payout = isRef ? 0 : (Number(bet.payout) || 0);
+                            const isPending = !isRef && !bet.settlementStatus && (!game?.winningNumber || game.winningNumber.endsWith('_'));
+                            return (
                             <tr key={bet.id} className="hover:bg-slate-700/20">
-                                <td className="p-4 text-[10px] text-slate-400 whitespace-nowrap font-mono">{new Date(bet.timestamp).toLocaleString()}</td>
-                                <td className="p-4 text-xs font-bold text-white">{users.find(u => u.id === bet.userId)?.name || 'Unknown'}</td>
-                                <td className="p-4 text-xs font-bold text-sky-400">{games.find(g => g.id === bet.gameId)?.name || 'Game'}</td>
-                                <td className="p-4"><div className="text-[10px] font-black text-slate-300 uppercase tracking-tighter">{bet.subGameType}</div><div className="text-[10px] text-slate-500 font-mono">{bet.numbers.join(',')}</div></td>
-                                <td className="p-4 text-right font-mono text-white text-xs font-bold">{bet.totalAmount.toLocaleString(undefined, {minimumFractionDigits: 2})}</td>
+                                <td className="p-4 text-[10px] text-slate-400 whitespace-nowrap font-mono align-top">{new Date(bet.timestamp).toLocaleString()}</td>
+                                <td className="p-4 align-top">
+                                    <div className="text-xs font-bold text-white">{player?.name || 'Unknown'}</div>
+                                    <div className="text-[10px] text-sky-400 font-mono">{player ? `${player.commissionRate ?? 0}% comm` : bet.userId}</div>
+                                </td>
+                                <td className="p-4 align-top">
+                                    <div className="flex items-center gap-2">
+                                        <span className="text-xs font-bold text-sky-400 uppercase">{game?.name || 'Game'}</span>
+                                        <span className="text-[10px] font-black text-slate-300 uppercase tracking-tighter">[{bet.subGameType}]</span>
+                                    </div>
+                                    <div className="text-[11px] text-slate-200 font-mono break-words whitespace-normal max-w-md leading-relaxed mt-1">
+                                        {Array.isArray(bet.numbers) ? bet.numbers.join(', ') : ''}
+                                    </div>
+                                </td>
+                                <td className="p-4 text-right font-mono align-top tabular-nums">
+                                    <div className="text-white text-xs font-bold">PKR {bet.totalAmount.toLocaleString(undefined, {minimumFractionDigits: 2})}</div>
+                                    {!isRef && Number(bet.userCommission) > 0 && (
+                                        <div className="text-[10px] text-sky-400">U.Comm +{Number(bet.userCommission).toFixed(2)}</div>
+                                    )}
+                                </td>
+                                <td className="p-4 text-right font-mono text-xs font-bold align-top tabular-nums">
+                                    {isRef ? (
+                                        <span className="text-sky-400">Refunded</span>
+                                    ) : payout > 0 ? (
+                                        <span className="text-emerald-400">WON +PKR {payout.toLocaleString()}</span>
+                                    ) : isPending ? (
+                                        <span className="text-amber-400">Live</span>
+                                    ) : (
+                                        <span className="text-slate-500">Closed</span>
+                                    )}
+                                </td>
                             </tr>
-                        ))}
+                            );
+                        })}
                     </tbody>
                 </table>
             </div>
