@@ -73,6 +73,8 @@ export interface GameSettlement {
   cycleKey: string;
   winningNumber: string;
   totalCollection: number;
+  dealerCommission?: number;
+  netCollection?: number;
   commissionRate: number;
   commissionAmount: number;
   winnerPoolAmount: number;
@@ -114,6 +116,8 @@ export interface ActiveGameCollectionRow {
   drawStatus?: string;
   betsCount: number;
   totalCollection: number;
+  dealerCommission?: number;
+  netCollection?: number;
   projectedCommission: number;
   projectedWinnerPool: number;
 }
@@ -131,6 +135,8 @@ export interface DrawAudit {
   proofHash: string;
   participatingBetsCount: number;
   totalCollection: number;
+  dealerCommission?: number;
+  netCollection?: number;
   commissionAmount: number;
   winnerPoolAmount: number;
   totalPaidOut: number;
@@ -161,6 +167,8 @@ export interface SecondWalletReport {
   cycleKey?: string | null;
   totals: {
     totalCollected: number;
+    totalDealerCommission?: number;
+    totalNetCollection?: number;
     totalCommission: number;
     totalPaidOut: number;
     totalUnclaimedRetained: number;
@@ -173,6 +181,8 @@ export interface SecondWalletReport {
   };
   allTimeTotals?: {
     totalCollected: number;
+    totalDealerCommission?: number;
+    totalNetCollection?: number;
     totalCommission: number;
     totalPaidOut: number;
     totalUnclaimedRetained: number;
@@ -250,6 +260,8 @@ export interface Game {
   isVisible?: boolean;
   drawStatus?: string;
   totalPool?: number;
+  dealerCommissionPool?: number;
+  netPool?: number;
   winnerPool?: number;
   commissionPool?: number;
 }

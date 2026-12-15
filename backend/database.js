@@ -277,8 +277,12 @@ const connect = () => {
         }
 
         // Additive schema upgrades for solvency evaluation & refund policy
+        try { db.prepare("ALTER TABLE game_settlements ADD COLUMN dealerCommission REAL NOT NULL DEFAULT 0").run(); } catch (e) {}
+        try { db.prepare("ALTER TABLE game_settlements ADD COLUMN netCollection REAL NOT NULL DEFAULT 0").run(); } catch (e) {}
         try { db.prepare("ALTER TABLE game_settlements ADD COLUMN refundedAmount REAL NOT NULL DEFAULT 0").run(); } catch (e) {}
         try { db.prepare("ALTER TABLE game_settlements ADD COLUMN carryoverUsed REAL NOT NULL DEFAULT 0").run(); } catch (e) {}
+        try { db.prepare("ALTER TABLE draw_audits ADD COLUMN dealerCommission REAL NOT NULL DEFAULT 0").run(); } catch (e) {}
+        try { db.prepare("ALTER TABLE draw_audits ADD COLUMN netCollection REAL NOT NULL DEFAULT 0").run(); } catch (e) {}
         try { db.prepare("ALTER TABLE draw_audits ADD COLUMN secondWalletBalance REAL DEFAULT 0").run(); } catch (e) {}
         try { db.prepare("ALTER TABLE draw_audits ADD COLUMN availablePayoutPool REAL DEFAULT 0").run(); } catch (e) {}
         try { db.prepare("ALTER TABLE draw_audits ADD COLUMN solventCandidatesCount INTEGER DEFAULT 0").run(); } catch (e) {}
@@ -325,13 +329,13 @@ const getReservedUnsettledPool = (excludeGameId = null) => {
     const { activeCycleKey } = getActiveCycleWindow();
     const row = excludeGameId
         ? db.prepare(`
-            SELECT COALESCE(SUM(b.totalAmount), 0) as reserved
+            SELECT COALESCE(SUM(CASE WHEN b.totalAmount > COALESCE(b.dealerCommission, 0) THEN b.totalAmount - COALESCE(b.dealerCommission, 0) ELSE 0 END), 0) as reserved
             FROM bets b
             JOIN games g ON g.id = b.gameId
             WHERE COALESCE(g.payoutsApproved, 0) = 0 AND b.cycleKey = ? AND g.id != ?
         `).get(activeCycleKey, excludeGameId)
         : db.prepare(`
-            SELECT COALESCE(SUM(b.totalAmount), 0) as reserved
+            SELECT COALESCE(SUM(CASE WHEN b.totalAmount > COALESCE(b.dealerCommission, 0) THEN b.totalAmount - COALESCE(b.dealerCommission, 0) ELSE 0 END), 0) as reserved
             FROM bets b
             JOIN games g ON g.id = b.gameId
             WHERE COALESCE(g.payoutsApproved, 0) = 0 AND b.cycleKey = ?
@@ -393,10 +397,12 @@ const findAccountById = (id, table, options = {}) => {
             account.drawStatus = account.drawStatus || (account.payoutsApproved ? 'SETTLED' : 'PENDING');
             account.isMarketOpen = isGameEffectiveOpen(account);
             account.isVisible = account.isVisible !== 0;
-            const poolRow = db.prepare('SELECT COALESCE(SUM(totalAmount), 0) as totalPool FROM bets WHERE gameId = ? AND cycleKey = ?').get(account.id, activeCycleKey);
+            const poolRow = db.prepare('SELECT COALESCE(SUM(totalAmount), 0) as totalPool, COALESCE(SUM(dealerCommission), 0) as dealerCommissionPool FROM bets WHERE gameId = ? AND cycleKey = ?').get(account.id, activeCycleKey);
             account.totalPool = Math.round((poolRow ? poolRow.totalPool : 0) * 100) / 100;
-            account.commissionPool = Math.round(account.totalPool * 0.10 * 100) / 100;
-            account.winnerPool = Math.round((account.totalPool - account.commissionPool) * 100) / 100;
+            account.dealerCommissionPool = Math.round((poolRow ? poolRow.dealerCommissionPool : 0) * 100) / 100;
+            account.netPool = Math.max(0, Math.round((account.totalPool - account.dealerCommissionPool) * 100) / 100);
+            account.commissionPool = Math.round(account.netPool * 0.10 * 100) / 100;
+            account.winnerPool = Math.round((account.netPool - account.commissionPool) * 100) / 100;
         }
 
         const defaultPrizeRates = { oneDigitOpen: 90, oneDigitClose: 90, twoDigit: 900 };
@@ -455,8 +461,8 @@ const getAllFromTable = (table, withLedger = false) => {
         const { activeCycleKey, cycleStartISO } = getActiveCycleWindow();
         let gamePoolMap = null;
         if (table === 'games') {
-            const poolRows = db.prepare('SELECT gameId, COALESCE(SUM(totalAmount), 0) as totalPool FROM bets WHERE cycleKey = ? GROUP BY gameId').all(activeCycleKey);
-            gamePoolMap = new Map(poolRows.map(r => [r.gameId, r.totalPool]));
+            const poolRows = db.prepare('SELECT gameId, COALESCE(SUM(totalAmount), 0) as totalPool, COALESCE(SUM(dealerCommission), 0) as dealerCommissionPool FROM bets WHERE cycleKey = ? GROUP BY gameId').all(activeCycleKey);
+            gamePoolMap = new Map(poolRows.map(r => [r.gameId, r]));
         }
         const rows = table === 'bets'
             ? db.prepare('SELECT * FROM bets WHERE cycleKey = ? ORDER BY timestamp ASC').all(activeCycleKey)
@@ -487,10 +493,15 @@ const getAllFromTable = (table, withLedger = false) => {
                     acc.drawStatus = acc.drawStatus || (acc.payoutsApproved ? 'SETTLED' : 'PENDING');
                     acc.isMarketOpen = isGameEffectiveOpen(acc);
                     acc.isVisible = acc.isVisible !== 0;
-                    const totalPool = Math.round((gamePoolMap ? (gamePoolMap.get(acc.id) || 0) : 0) * 100) / 100;
+                    const rowStats = gamePoolMap ? gamePoolMap.get(acc.id) : null;
+                    const totalPool = Math.round((rowStats ? rowStats.totalPool : 0) * 100) / 100;
+                    const dealerCommissionPool = Math.round((rowStats ? rowStats.dealerCommissionPool : 0) * 100) / 100;
+                    const netPool = Math.max(0, Math.round((totalPool - dealerCommissionPool) * 100) / 100);
                     acc.totalPool = totalPool;
-                    acc.commissionPool = Math.round(totalPool * 0.10 * 100) / 100;
-                    acc.winnerPool = Math.round((totalPool - acc.commissionPool) * 100) / 100;
+                    acc.dealerCommissionPool = dealerCommissionPool;
+                    acc.netPool = netPool;
+                    acc.commissionPool = Math.round(netPool * 0.10 * 100) / 100;
+                    acc.winnerPool = Math.round((netPool - acc.commissionPool) * 100) / 100;
                 }
 
                 if (acc.prizeRates && typeof acc.prizeRates === 'string') {
@@ -814,20 +825,25 @@ const getGamePayoutBudget = (game) => {
         numbers: typeof b.numbers === 'string' ? JSON.parse(b.numbers) : b.numbers
     }));
     const totalCollection = Math.round(gameBets.reduce((s, b) => s + (Number(b.totalAmount) || 0), 0) * 100) / 100;
-    const commissionAmount = Math.round(totalCollection * 0.10 * 100) / 100;
-    const winnerPoolAmount = Math.round((totalCollection - commissionAmount) * 100) / 100;
+    const dealerCommission = Math.round(gameBets.reduce((s, b) => s + (Number(b.dealerCommission) || 0), 0) * 100) / 100;
+    const netCollection = Math.max(0, Math.round((totalCollection - dealerCommission) * 100) / 100);
+    // Deduct dealer commission first; allocate 10% of remaining balance to Admin profit and 90% to winner pool
+    const commissionAmount = Math.round(netCollection * 0.10 * 100) / 100;
+    const winnerPoolAmount = Math.round((netCollection - commissionAmount) * 100) / 100;
     const secondWalletBalance = Math.round((Number(adminRow.secondWallet) || 0) * 100) / 100;
     const otherUnsettledReserved = getReservedUnsettledPool(game.id);
     const secondWalletAvailableForGame = Math.max(0, Math.round((secondWalletBalance - otherUnsettledReserved - commissionAmount) * 100) / 100);
     const carryoverPool = Math.max(0, Math.round((secondWalletAvailableForGame - winnerPoolAmount) * 100) / 100);
-    // Include any remaining unreserved balance in the 2nd Wallet as carryover alongside today's 90% pool,
-    // while strictly protecting this game's 10% commission and other unsettled games' reserves.
+    // Include any remaining unreserved balance in the Game Collection Wallet as carryover alongside today's 90% winner pool,
+    // while strictly protecting this game's 10% Admin profit and other unsettled games' reserves.
     const availablePayoutPool = secondWalletAvailableForGame;
 
     return {
         adminRow,
         gameBets,
         totalCollection,
+        dealerCommission,
+        netCollection,
         commissionAmount,
         winnerPoolAmount,
         secondWalletBalance,
@@ -949,6 +965,8 @@ const settleGamePayoutsInternal = (gameId, verifiedBy = 'Guru') => {
         adminRow,
         gameBets,
         totalCollection,
+        dealerCommission,
+        netCollection,
         commissionAmount,
         winnerPoolAmount,
         secondWalletBalance,
@@ -960,7 +978,7 @@ const settleGamePayoutsInternal = (gameId, verifiedBy = 'Guru') => {
     if (totalRequiredPayout > availablePayoutPool || totalRequiredPayout > secondWalletBalance) {
         throw {
             status: 400,
-            message: `Settlement halted: Required payout (PKR ${totalRequiredPayout.toLocaleString()}) exceeds available 90% / Second Wallet pool (PKR ${availablePayoutPool.toLocaleString()}).`
+            message: `Settlement halted: Required payout (PKR ${totalRequiredPayout.toLocaleString()}) exceeds available winner pool (PKR ${availablePayoutPool.toLocaleString()}).`
         };
     }
 
@@ -972,8 +990,8 @@ const settleGamePayoutsInternal = (gameId, verifiedBy = 'Guru') => {
 
     db.prepare(`
         INSERT INTO game_settlements
-        (id, gameId, gameName, drawTime, cycleKey, winningNumber, totalCollection, commissionRate, commissionAmount, winnerPoolAmount, totalPaidOut, unclaimedRetained, carryoverUsed, refundedAmount, winnersCount, status, verifiedBy, settledAt)
-        VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+        (id, gameId, gameName, drawTime, cycleKey, winningNumber, totalCollection, dealerCommission, netCollection, commissionRate, commissionAmount, winnerPoolAmount, totalPaidOut, unclaimedRetained, carryoverUsed, refundedAmount, winnersCount, status, verifiedBy, settledAt)
+        VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
     `).run(
         settlementId,
         game.id,
@@ -982,6 +1000,8 @@ const settleGamePayoutsInternal = (gameId, verifiedBy = 'Guru') => {
         cycleKey,
         game.winningNumber,
         totalCollection,
+        dealerCommission,
+        netCollection,
         0.10,
         commissionAmount,
         winnerPoolAmount,
@@ -1042,7 +1062,7 @@ const settleGamePayoutsInternal = (gameId, verifiedBy = 'Guru') => {
             gameName: game.name,
             settlementId,
             txType: 'COMMISSION',
-            description: `10% Commission Allocated to Commission Wallet: ${game.name} #${game.winningNumber} (Pool PKR ${totalCollection.toLocaleString()})`,
+            description: `10% Admin Profit Allocated to Commission Wallet: ${game.name} #${game.winningNumber} (Remaining PKR ${netCollection.toLocaleString()} after Dealer Comm)`,
             grossAmount: commissionAmount,
             debit: commissionAmount,
             credit: 0
@@ -1053,7 +1073,7 @@ const settleGamePayoutsInternal = (gameId, verifiedBy = 'Guru') => {
             gameName: game.name,
             settlementId,
             txType: 'COMMISSION_EARNED',
-            description: `10% Commission Earned: ${game.name} #${game.winningNumber} (Pool PKR ${totalCollection.toLocaleString()})`,
+            description: `10% Admin Profit Earned: ${game.name} #${game.winningNumber} (Remaining PKR ${netCollection.toLocaleString()})`,
             grossAmount: commissionAmount,
             debit: 0,
             credit: commissionAmount
@@ -1067,7 +1087,7 @@ const settleGamePayoutsInternal = (gameId, verifiedBy = 'Guru') => {
             gameName: game.name,
             settlementId,
             txType: 'UNCLAIMED_RETENTION',
-            description: `Unclaimed 90% Pool Retained: ${game.name} #${game.winningNumber}`,
+            description: `Unclaimed Winner Pool Retained: ${game.name} #${game.winningNumber}`,
             grossAmount: unclaimedRetained,
             debit: 0,
             credit: 0
@@ -1079,7 +1099,7 @@ const settleGamePayoutsInternal = (gameId, verifiedBy = 'Guru') => {
     return db.prepare('SELECT * FROM game_settlements WHERE id = ?').get(settlementId);
 };
 
-const refundGameNoResultInternal = ({ game, gameBets, allUsers, adminRow, triggeredBy, totalCollection }) => {
+const refundGameNoResultInternal = ({ game, gameBets, allUsers, adminRow, triggeredBy, totalCollection, dealerCommission = 0, netCollection = 0 }) => {
     const cycleKey = getCycleKey(game.drawTime);
     const existingSettlement = db.prepare('SELECT id FROM game_settlements WHERE gameId = ? AND cycleKey = ?').get(game.id, cycleKey);
     if (existingSettlement) {
@@ -1092,8 +1112,8 @@ const refundGameNoResultInternal = ({ game, gameBets, allUsers, adminRow, trigge
 
     db.prepare(`
         INSERT INTO game_settlements
-        (id, gameId, gameName, drawTime, cycleKey, winningNumber, totalCollection, commissionRate, commissionAmount, winnerPoolAmount, totalPaidOut, unclaimedRetained, refundedAmount, winnersCount, status, verifiedBy, settledAt)
-        VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+        (id, gameId, gameName, drawTime, cycleKey, winningNumber, totalCollection, dealerCommission, netCollection, commissionRate, commissionAmount, winnerPoolAmount, totalPaidOut, unclaimedRetained, refundedAmount, winnersCount, status, verifiedBy, settledAt)
+        VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
     `).run(
         settlementId,
         game.id,
@@ -1102,6 +1122,8 @@ const refundGameNoResultInternal = ({ game, gameBets, allUsers, adminRow, trigge
         cycleKey,
         'NO_RESULT',
         refundedTotal,
+        Math.round((Number(dealerCommission) || 0) * 100) / 100,
+        Math.round((Number(netCollection) || 0) * 100) / 100,
         0.10,
         0,
         0,
@@ -1118,6 +1140,35 @@ const refundGameNoResultInternal = ({ game, gameBets, allUsers, adminRow, trigge
         const user = allUsers[bet.userId] || allUsers[String(bet.userId || '').toLowerCase()];
         const refundAmt = Math.round((Number(bet.totalAmount) || 0) * 100) / 100;
         if (!user || refundAmt <= 0) return;
+
+        const betUserComm = Math.round((Number(bet.userCommission) || 0) * 100) / 100;
+        const betDealerComm = Math.round((Number(bet.dealerCommission) || 0) * 100) / 100;
+        const dealerRow = bet.dealerId
+            ? db.prepare('SELECT id, name, wallet FROM dealers WHERE LOWER(id) = LOWER(?)').get(bet.dealerId)
+            : null;
+
+        // First reverse assigned dealer commission back into the Game Collection Wallet pool before refunding user
+        if (betDealerComm > 0 && dealerRow) {
+            const freshDealer = db.prepare('SELECT wallet FROM dealers WHERE LOWER(id) = LOWER(?)').get(dealerRow.id);
+            const revDealerComm = Math.min(betDealerComm, Math.max(0, Math.round((Number(freshDealer?.wallet) || 0) * 100) / 100));
+            if (revDealerComm > 0) {
+                addLedgerEntry(dealerRow.id, 'DEALER', `No-Result Commission Reversal (${game.name} · ${user.name})`, revDealerComm, 0);
+                addSecondWalletTransaction({
+                    adminId: adminRow.id,
+                    gameId: game.id,
+                    gameName: game.name,
+                    userId: user.id,
+                    userName: user.name,
+                    betId: bet.id,
+                    settlementId,
+                    txType: 'REFUND',
+                    description: `No-Result Dealer Commission Reversal (${game.name}): ${dealerRow.name}`,
+                    grossAmount: betDealerComm,
+                    debit: 0,
+                    credit: revDealerComm
+                });
+            }
+        }
 
         addLedgerEntry(user.id, 'USER', `No-Result Refund: ${game.name} (Insufficient Solvency Pool)`, 0, refundAmt);
         const latestSw = db.prepare('SELECT secondWallet FROM admins WHERE id = ?').get(adminRow.id);
@@ -1138,27 +1189,12 @@ const refundGameNoResultInternal = ({ game, gameBets, allUsers, adminRow, trigge
             credit: 0
         });
 
-        const betUserComm = Math.round((Number(bet.userCommission) || 0) * 100) / 100;
-        const betDealerComm = Math.round((Number(bet.dealerCommission) || 0) * 100) / 100;
-        const dealerRow = bet.dealerId
-            ? db.prepare('SELECT id, name, wallet FROM dealers WHERE LOWER(id) = LOWER(?)').get(bet.dealerId)
-            : null;
-
         if (betUserComm > 0 && dealerRow) {
             const freshUser = db.prepare('SELECT wallet FROM users WHERE LOWER(id) = LOWER(?)').get(user.id);
             const revUserComm = Math.min(betUserComm, Math.max(0, Math.round((Number(freshUser?.wallet) || 0) * 100) / 100));
             if (revUserComm > 0) {
                 addLedgerEntry(user.id, 'USER', `No-Result Commission Reversal: ${game.name}`, revUserComm, 0);
                 addLedgerEntry(dealerRow.id, 'DEALER', `No-Result User Commission Reversal (${game.name} · ${user.name})`, 0, revUserComm);
-            }
-        }
-
-        if (betDealerComm > 0 && dealerRow) {
-            const freshDealer = db.prepare('SELECT wallet FROM dealers WHERE LOWER(id) = LOWER(?)').get(dealerRow.id);
-            const revDealerComm = Math.min(betDealerComm, Math.max(0, Math.round((Number(freshDealer?.wallet) || 0) * 100) / 100));
-            if (revDealerComm > 0) {
-                addLedgerEntry(dealerRow.id, 'DEALER', `No-Result Admin Commission Reversal (${game.name} · ${user.name})`, revDealerComm, 0);
-                addLedgerEntry(adminRow.id, 'ADMIN', `No-Result Dealer Commission Reversal: ${dealerRow.name} (${dealerRow.id}) · ${game.name}`, 0, revDealerComm);
             }
         }
     });
@@ -1199,6 +1235,8 @@ const recordDrawAudit = ({
     betsDigest,
     participatingBetsCount = 0,
     totalCollection = 0,
+    dealerCommission = 0,
+    netCollection = 0,
     commissionAmount = 0,
     winnerPoolAmount = 0,
     totalPaidOut = 0,
@@ -1231,8 +1269,8 @@ const recordDrawAudit = ({
     const auditId = uuidv4();
     db.prepare(`
         INSERT INTO draw_audits
-        (id, gameId, gameName, cycleKey, drawStage, winningNumber, generationMode, drawSeed, betsDigest, proofHash, participatingBetsCount, totalCollection, commissionAmount, winnerPoolAmount, totalPaidOut, unclaimedRetained, winnersCount, secondWalletBalance, availablePayoutPool, solventCandidatesCount, maxEligibleClients, eligibleCandidatesCount, totalCandidatesCount, candidateDigest, selectedRequiredPayout, policyOutcome, settlementId, generatedAt)
-        VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+        (id, gameId, gameName, cycleKey, drawStage, winningNumber, generationMode, drawSeed, betsDigest, proofHash, participatingBetsCount, totalCollection, dealerCommission, netCollection, commissionAmount, winnerPoolAmount, totalPaidOut, unclaimedRetained, winnersCount, secondWalletBalance, availablePayoutPool, solventCandidatesCount, maxEligibleClients, eligibleCandidatesCount, totalCandidatesCount, candidateDigest, selectedRequiredPayout, policyOutcome, settlementId, generatedAt)
+        VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
     `).run(
         auditId,
         game.id,
@@ -1246,6 +1284,8 @@ const recordDrawAudit = ({
         proofHash,
         participatingBetsCount,
         Math.round((Number(totalCollection) || 0) * 100) / 100,
+        Math.round((Number(dealerCommission) || 0) * 100) / 100,
+        Math.round((Number(netCollection) || 0) * 100) / 100,
         Math.round((Number(commissionAmount) || 0) * 100) / 100,
         Math.round((Number(winnerPoolAmount) || 0) * 100) / 100,
         Math.round((Number(totalPaidOut) || 0) * 100) / 100,
@@ -1315,6 +1355,8 @@ const executeAutomatedDrawForGame = (gameId, triggeredBy = 'AUTO_SCHEDULER') => 
                     betsDigest: akBetsDigest,
                     participatingBetsCount: akBudget.gameBets.length,
                     totalCollection: akSettlement?.totalCollection || 0,
+                    dealerCommission: akSettlement?.dealerCommission || akBudget.dealerCommission,
+                    netCollection: akSettlement?.netCollection || akBudget.netCollection,
                     commissionAmount: akSettlement?.commissionAmount || 0,
                     winnerPoolAmount: akSettlement?.winnerPoolAmount || 0,
                     totalPaidOut: akSettlement?.totalPaidOut || 0,
@@ -1341,7 +1383,9 @@ const executeAutomatedDrawForGame = (gameId, triggeredBy = 'AUTO_SCHEDULER') => 
                 allUsers,
                 adminRow: akBudget.adminRow,
                 triggeredBy,
-                totalCollection: akBudget.totalCollection
+                totalCollection: akBudget.totalCollection,
+                dealerCommission: akBudget.dealerCommission,
+                netCollection: akBudget.netCollection
             });
             const akAudit = recordDrawAudit({
                 game: akGameRow,
@@ -1353,6 +1397,8 @@ const executeAutomatedDrawForGame = (gameId, triggeredBy = 'AUTO_SCHEDULER') => 
                 betsDigest: akBetsDigest,
                 participatingBetsCount: akBudget.gameBets.length,
                 totalCollection: akBudget.totalCollection,
+                dealerCommission: akBudget.dealerCommission,
+                netCollection: akBudget.netCollection,
                 commissionAmount: 0,
                 winnerPoolAmount: 0,
                 totalPaidOut: 0,
@@ -1397,7 +1443,9 @@ const executeAutomatedDrawForGame = (gameId, triggeredBy = 'AUTO_SCHEDULER') => 
                             allUsers,
                             adminRow: budget.adminRow,
                             triggeredBy,
-                            totalCollection: budget.totalCollection
+                            totalCollection: budget.totalCollection,
+                            dealerCommission: budget.dealerCommission,
+                            netCollection: budget.netCollection
                         });
                         audit = recordDrawAudit({
                             game,
@@ -1409,6 +1457,8 @@ const executeAutomatedDrawForGame = (gameId, triggeredBy = 'AUTO_SCHEDULER') => 
                             betsDigest,
                             participatingBetsCount: budget.gameBets.length,
                             totalCollection: budget.totalCollection,
+                            dealerCommission: budget.dealerCommission,
+                            netCollection: budget.netCollection,
                             commissionAmount: 0,
                             winnerPoolAmount: 0,
                             totalPaidOut: 0,
@@ -1494,7 +1544,9 @@ const executeAutomatedDrawForGame = (gameId, triggeredBy = 'AUTO_SCHEDULER') => 
                     allUsers,
                     adminRow: budget.adminRow,
                     triggeredBy,
-                    totalCollection: budget.totalCollection
+                    totalCollection: budget.totalCollection,
+                    dealerCommission: budget.dealerCommission,
+                    netCollection: budget.netCollection
                 });
                 audit = recordDrawAudit({
                     game,
@@ -1506,6 +1558,8 @@ const executeAutomatedDrawForGame = (gameId, triggeredBy = 'AUTO_SCHEDULER') => 
                     betsDigest,
                     participatingBetsCount: budget.gameBets.length,
                     totalCollection: budget.totalCollection,
+                    dealerCommission: budget.dealerCommission,
+                    netCollection: budget.netCollection,
                     commissionAmount: 0,
                     winnerPoolAmount: 0,
                     totalPaidOut: 0,
@@ -1537,6 +1591,8 @@ const executeAutomatedDrawForGame = (gameId, triggeredBy = 'AUTO_SCHEDULER') => 
                 betsDigest,
                 participatingBetsCount: budget.gameBets.length,
                 totalCollection: budget.totalCollection,
+                dealerCommission: budget.dealerCommission,
+                netCollection: budget.netCollection,
                 commissionAmount: budget.commissionAmount,
                 winnerPoolAmount: budget.winnerPoolAmount,
                 totalPaidOut: 0,
@@ -1573,7 +1629,9 @@ const executeAutomatedDrawForGame = (gameId, triggeredBy = 'AUTO_SCHEDULER') => 
                     allUsers,
                     adminRow: budget.adminRow,
                     triggeredBy,
-                    totalCollection: budget.totalCollection
+                    totalCollection: budget.totalCollection,
+                    dealerCommission: budget.dealerCommission,
+                    netCollection: budget.netCollection
                 });
                 audit = recordDrawAudit({
                     game,
@@ -1585,6 +1643,8 @@ const executeAutomatedDrawForGame = (gameId, triggeredBy = 'AUTO_SCHEDULER') => 
                     betsDigest,
                     participatingBetsCount: budget.gameBets.length,
                     totalCollection: budget.totalCollection,
+                    dealerCommission: budget.dealerCommission,
+                    netCollection: budget.netCollection,
                     commissionAmount: 0,
                     winnerPoolAmount: 0,
                     totalPaidOut: 0,
@@ -1611,7 +1671,7 @@ const executeAutomatedDrawForGame = (gameId, triggeredBy = 'AUTO_SCHEDULER') => 
             if (isAKWaiting) {
                 const akBudget = getGamePayoutBudget(akGame);
                 const akOpenDigit = akGame.winningNumber.slice(0, 1);
-                const otherReservedWithoutAKAndAKC = Math.max(0, Math.round((getReservedUnsettledPool(game.id) - akBudget.totalCollection) * 100) / 100);
+                const otherReservedWithoutAKAndAKC = Math.max(0, Math.round((getReservedUnsettledPool(game.id) - akBudget.netCollection) * 100) / 100);
                 const sharedHeadroom = Math.max(0, Math.round((budget.secondWalletBalance - otherReservedWithoutAKAndAKC - budget.commissionAmount - akBudget.commissionAmount) * 100) / 100);
                 const jointSolvent = solvency.solventCandidates
                     .map(cand => {
@@ -1646,6 +1706,8 @@ const executeAutomatedDrawForGame = (gameId, triggeredBy = 'AUTO_SCHEDULER') => 
                 betsDigest,
                 participatingBetsCount: budget.gameBets.length,
                 totalCollection: settlement?.totalCollection || 0,
+                dealerCommission: settlement?.dealerCommission ?? budget.dealerCommission,
+                netCollection: settlement?.netCollection ?? budget.netCollection,
                 commissionAmount: settlement?.commissionAmount || 0,
                 winnerPoolAmount: settlement?.winnerPoolAmount || 0,
                 totalPaidOut: settlement?.totalPaidOut || 0,
@@ -1677,7 +1739,9 @@ const executeAutomatedDrawForGame = (gameId, triggeredBy = 'AUTO_SCHEDULER') => 
                     allUsers,
                     adminRow: budget.adminRow,
                     triggeredBy,
-                    totalCollection: budget.totalCollection
+                    totalCollection: budget.totalCollection,
+                    dealerCommission: budget.dealerCommission,
+                    netCollection: budget.netCollection
                 });
                 audit = recordDrawAudit({
                     game,
@@ -1689,6 +1753,8 @@ const executeAutomatedDrawForGame = (gameId, triggeredBy = 'AUTO_SCHEDULER') => 
                     betsDigest,
                     participatingBetsCount: budget.gameBets.length,
                     totalCollection: budget.totalCollection,
+                    dealerCommission: budget.dealerCommission,
+                    netCollection: budget.netCollection,
                     commissionAmount: 0,
                     winnerPoolAmount: 0,
                     totalPaidOut: 0,
@@ -1722,6 +1788,8 @@ const executeAutomatedDrawForGame = (gameId, triggeredBy = 'AUTO_SCHEDULER') => 
                 betsDigest,
                 participatingBetsCount: budget.gameBets.length,
                 totalCollection: settlement?.totalCollection || 0,
+                dealerCommission: settlement?.dealerCommission ?? budget.dealerCommission,
+                netCollection: settlement?.netCollection ?? budget.netCollection,
                 commissionAmount: settlement?.commissionAmount || 0,
                 winnerPoolAmount: settlement?.winnerPoolAmount || 0,
                 totalPaidOut: settlement?.totalPaidOut || 0,
@@ -1787,7 +1855,7 @@ const getPublicDrawAudits = (limit = 50) => {
     const safeLimit = Math.min(Math.max(Number(limit) || 50, 1), 200);
     return db.prepare(`
         SELECT id, gameId, gameName, cycleKey, drawStage, winningNumber, generationMode, drawSeed, betsDigest, proofHash,
-               participatingBetsCount, totalCollection, commissionAmount, winnerPoolAmount, totalPaidOut, unclaimedRetained,
+               participatingBetsCount, totalCollection, dealerCommission, netCollection, commissionAmount, winnerPoolAmount, totalPaidOut, unclaimedRetained,
                winnersCount, secondWalletBalance, availablePayoutPool, eligibleCandidatesCount, totalCandidatesCount,
                candidateDigest, selectedRequiredPayout, policyOutcome, settlementId, generatedAt
         FROM draw_audits
@@ -1881,38 +1949,51 @@ const getFinancialSummary = (filter = {}) => {
         totalUserCommissions = Math.round(archivedBets.reduce((s, b) => s + (Number(b.userCommission) || 0), 0) * 100) / 100;
 
         const settledGameIds = new Set(archivedSettlements.map(s => s.gameId));
-        summary = archivedSettlements.map(settlement => ({
-            gameName: settlement.gameName,
-            winningNumber: settlement.status === 'NO_RESULT_REFUNDED' ? 'REFUNDED' : settlement.winningNumber,
-            totalStake: Number(settlement.totalCollection) || 0,
-            totalPayouts: Number(settlement.totalPaidOut) || 0,
-            savedToSecret: Number(settlement.unclaimedRetained) || 0,
-            carryoverUsed: Number(settlement.carryoverUsed) || 0,
-            refundedAmount: Number(settlement.refundedAmount) || 0,
-            totalDealerProfit: 0,
-            totalCommissions: Number(settlement.commissionAmount) || 0,
-            netProfit: Math.round(((Number(settlement.commissionAmount) || 0) + (Number(settlement.unclaimedRetained) || 0)) * 100) / 100
-        }));
+        summary = archivedSettlements.map(settlement => {
+            const totalStake = Number(settlement.totalCollection) || 0;
+            const dComm = Number(settlement.dealerCommission) || 0;
+            const netColl = Number(settlement.netCollection) > 0 || dComm > 0
+                ? Math.max(0, Math.round((totalStake - dComm) * 100) / 100)
+                : totalStake;
+            return {
+                gameName: settlement.gameName,
+                winningNumber: settlement.status === 'NO_RESULT_REFUNDED' ? 'REFUNDED' : settlement.winningNumber,
+                totalStake,
+                dealerCommission: dComm,
+                netCollection: netColl,
+                totalPayouts: Number(settlement.totalPaidOut) || 0,
+                savedToSecret: Number(settlement.unclaimedRetained) || 0,
+                carryoverUsed: Number(settlement.carryoverUsed) || 0,
+                refundedAmount: Number(settlement.refundedAmount) || 0,
+                totalDealerProfit: dComm,
+                totalCommissions: Number(settlement.commissionAmount) || 0,
+                netProfit: Math.round(((Number(settlement.commissionAmount) || 0) + (Number(settlement.unclaimedRetained) || 0)) * 100) / 100
+            };
+        });
 
         // Also reflect any unsettled played bets in the archived window
         const pendingArchiveByGame = new Map();
         archivedBets.forEach(b => {
             if (settledGameIds.has(b.gameId)) return;
-            const prev = pendingArchiveByGame.get(b.gameId) || { gameName: b.gameName || b.gameId, totalStake: 0 };
+            const prev = pendingArchiveByGame.get(b.gameId) || { gameName: b.gameName || b.gameId, totalStake: 0, dealerCommission: 0 };
             prev.totalStake = Math.round((prev.totalStake + (Number(b.totalAmount) || 0)) * 100) / 100;
+            prev.dealerCommission = Math.round((prev.dealerCommission + (Number(b.dealerCommission) || 0)) * 100) / 100;
             pendingArchiveByGame.set(b.gameId, prev);
         });
         pendingArchiveByGame.forEach(entry => {
-            const estCommission = Math.round(entry.totalStake * 0.10 * 100) / 100;
+            const netColl = Math.max(0, Math.round((entry.totalStake - entry.dealerCommission) * 100) / 100);
+            const estCommission = Math.round(netColl * 0.10 * 100) / 100;
             summary.push({
                 gameName: entry.gameName,
                 winningNumber: 'PENDING',
                 totalStake: entry.totalStake,
+                dealerCommission: entry.dealerCommission,
+                netCollection: netColl,
                 totalPayouts: 0,
                 savedToSecret: 0,
                 carryoverUsed: 0,
                 refundedAmount: 0,
-                totalDealerProfit: 0,
+                totalDealerProfit: entry.dealerCommission,
                 totalCommissions: estCommission,
                 netProfit: estCommission
             });
@@ -1935,15 +2016,22 @@ const getFinancialSummary = (filter = {}) => {
         summary = activeOrSettledGames.map(game => {
             const settlement = db.prepare('SELECT * FROM game_settlements WHERE gameId = ? AND cycleKey = ?').get(game.id, activeCycleKey);
             if (settlement) {
+                const totalStake = Number(settlement.totalCollection) || 0;
+                const dComm = Number(settlement.dealerCommission) || 0;
+                const netColl = Number(settlement.netCollection) > 0 || dComm > 0
+                    ? Math.max(0, Math.round((totalStake - dComm) * 100) / 100)
+                    : totalStake;
                 return {
                     gameName: game.name,
                     winningNumber: settlement.status === 'NO_RESULT_REFUNDED' ? 'REFUNDED' : settlement.winningNumber,
-                    totalStake: Number(settlement.totalCollection) || 0,
+                    totalStake,
+                    dealerCommission: dComm,
+                    netCollection: netColl,
                     totalPayouts: Number(settlement.totalPaidOut) || 0,
                     savedToSecret: Number(settlement.unclaimedRetained) || 0,
                     carryoverUsed: Number(settlement.carryoverUsed) || 0,
                     refundedAmount: Number(settlement.refundedAmount) || 0,
-                    totalDealerProfit: 0,
+                    totalDealerProfit: dComm,
                     totalCommissions: Number(settlement.commissionAmount) || 0,
                     netProfit: Math.round(((Number(settlement.commissionAmount) || 0) + (Number(settlement.unclaimedRetained) || 0)) * 100) / 100
                 };
@@ -1951,8 +2039,10 @@ const getFinancialSummary = (filter = {}) => {
 
             const gameBets = currentBets.filter(b => b.gameId === game.id);
             const totalStake = Math.round(gameBets.reduce((s, b) => s + b.totalAmount, 0) * 100) / 100;
-            const houseCommission = Math.round(totalStake * 0.10 * 100) / 100;
-            const winnerPool = Math.round((totalStake - houseCommission) * 100) / 100;
+            const dComm = Math.round(gameBets.reduce((s, b) => s + (Number(b.dealerCommission) || 0), 0) * 100) / 100;
+            const netColl = Math.max(0, Math.round((totalStake - dComm) * 100) / 100);
+            const houseCommission = Math.round(netColl * 0.10 * 100) / 100;
+            const winnerPool = Math.round((netColl - houseCommission) * 100) / 100;
             let payouts = 0;
             let savedToSecret = 0;
             if (game.winningNumber && !game.winningNumber.endsWith('_')) {
@@ -1963,11 +2053,13 @@ const getFinancialSummary = (filter = {}) => {
                 gameName: game.name,
                 winningNumber: game.winningNumber || 'PENDING',
                 totalStake,
+                dealerCommission: dComm,
+                netCollection: netColl,
                 totalPayouts: payouts,
                 savedToSecret,
                 carryoverUsed: 0,
                 refundedAmount: 0,
-                totalDealerProfit: 0,
+                totalDealerProfit: dComm,
                 totalCommissions: houseCommission,
                 netProfit: Math.round((houseCommission + savedToSecret) * 100) / 100
             };
@@ -2030,7 +2122,7 @@ const getSecondWalletReport = (filter = {}) => {
 
     const games = db.prepare('SELECT * FROM games ORDER BY drawTime ASC').all();
     const betStatsRows = db.prepare(`
-        SELECT gameId, COUNT(*) as betsCount, COALESCE(SUM(totalAmount), 0) as totalCollection
+        SELECT gameId, COUNT(*) as betsCount, COALESCE(SUM(totalAmount), 0) as totalCollection, COALESCE(SUM(dealerCommission), 0) as dealerCommission
         FROM bets
         WHERE cycleKey = ?
         GROUP BY gameId
@@ -2038,10 +2130,12 @@ const getSecondWalletReport = (filter = {}) => {
     const betStatsMap = new Map(betStatsRows.map(r => [r.gameId, r]));
 
     const activeGameCollections = games.map(g => {
-        const stats = betStatsMap.get(g.id) || { betsCount: 0, totalCollection: 0 };
+        const stats = betStatsMap.get(g.id) || { betsCount: 0, totalCollection: 0, dealerCommission: 0 };
         const totalCollection = Math.round((Number(stats.totalCollection) || 0) * 100) / 100;
-        const projectedCommission = Math.round(totalCollection * 0.10 * 100) / 100;
-        const projectedWinnerPool = Math.round((totalCollection - projectedCommission) * 100) / 100;
+        const dealerCommission = Math.round((Number(stats.dealerCommission) || 0) * 100) / 100;
+        const netCollection = Math.max(0, Math.round((totalCollection - dealerCommission) * 100) / 100);
+        const projectedCommission = Math.round(netCollection * 0.10 * 100) / 100;
+        const projectedWinnerPool = Math.round((netCollection - projectedCommission) * 100) / 100;
         return {
             gameId: g.id,
             gameName: g.name,
@@ -2053,6 +2147,8 @@ const getSecondWalletReport = (filter = {}) => {
             drawStatus: g.drawStatus || (g.payoutsApproved ? 'SETTLED' : 'PENDING'),
             betsCount: Number(stats.betsCount) || 0,
             totalCollection,
+            dealerCommission,
+            netCollection,
             projectedCommission,
             projectedWinnerPool
         };
@@ -2095,7 +2191,12 @@ const getSecondWalletReport = (filter = {}) => {
         : db.prepare('SELECT * FROM draw_audits WHERE cycleKey = ? ORDER BY generatedAt DESC').all(activeCycleKey);
 
     const totals = settlements.reduce((acc, s) => {
-        acc.totalCollected = Math.round((acc.totalCollected + (Number(s.totalCollection) || 0)) * 100) / 100;
+        const sTotal = Number(s.totalCollection) || 0;
+        const sDealer = Number(s.dealerCommission) || 0;
+        const sNet = Number(s.netCollection) > 0 || sDealer > 0 ? Math.max(0, Math.round((sTotal - sDealer) * 100) / 100) : sTotal;
+        acc.totalCollected = Math.round((acc.totalCollected + sTotal) * 100) / 100;
+        acc.totalDealerCommission = Math.round((acc.totalDealerCommission + sDealer) * 100) / 100;
+        acc.totalNetCollection = Math.round((acc.totalNetCollection + sNet) * 100) / 100;
         acc.totalCommission = Math.round((acc.totalCommission + (Number(s.commissionAmount) || 0)) * 100) / 100;
         acc.totalPaidOut = Math.round((acc.totalPaidOut + (Number(s.totalPaidOut) || 0)) * 100) / 100;
         acc.totalUnclaimedRetained = Math.round((acc.totalUnclaimedRetained + (Number(s.unclaimedRetained) || 0)) * 100) / 100;
@@ -2104,6 +2205,8 @@ const getSecondWalletReport = (filter = {}) => {
         return acc;
     }, {
         totalCollected: 0,
+        totalDealerCommission: 0,
+        totalNetCollection: 0,
         totalCommission: 0,
         totalPaidOut: 0,
         totalUnclaimedRetained: 0,
@@ -2118,6 +2221,8 @@ const getSecondWalletReport = (filter = {}) => {
     const allTimeAgg = db.prepare(`
         SELECT
             COALESCE(SUM(totalCollection), 0) as totalCollected,
+            COALESCE(SUM(dealerCommission), 0) as totalDealerCommission,
+            COALESCE(SUM(CASE WHEN COALESCE(netCollection, 0) > 0 OR COALESCE(dealerCommission, 0) > 0 THEN netCollection ELSE totalCollection END), 0) as totalNetCollection,
             COALESCE(SUM(commissionAmount), 0) as totalCommission,
             COALESCE(SUM(totalPaidOut), 0) as totalPaidOut,
             COALESCE(SUM(unclaimedRetained), 0) as totalUnclaimedRetained,
@@ -2140,6 +2245,8 @@ const getSecondWalletReport = (filter = {}) => {
         totals,
         allTimeTotals: {
             totalCollected: Math.round((Number(allTimeAgg?.totalCollected) || 0) * 100) / 100,
+            totalDealerCommission: Math.round((Number(allTimeAgg?.totalDealerCommission) || 0) * 100) / 100,
+            totalNetCollection: Math.round((Number(allTimeAgg?.totalNetCollection) || 0) * 100) / 100,
             totalCommission: Math.round((Number(allTimeAgg?.totalCommission) || 0) * 100) / 100,
             totalPaidOut: Math.round((Number(allTimeAgg?.totalPaidOut) || 0) * 100) / 100,
             totalUnclaimedRetained: Math.round((Number(allTimeAgg?.totalUnclaimedRetained) || 0) * 100) / 100,
@@ -2704,6 +2811,7 @@ const placeBulkBets = (uId, gId, groups, placedBy = 'USER') => {
         normalizedGroups.forEach(g => {
             const betTotal = Math.round(g.numbers.length * g.amountPerNumber * 100) / 100;
             const betDealerComm = Math.round(betTotal * (dealerCommRate / 100) * 100) / 100;
+            const betNetCollection = Math.max(0, Math.round((betTotal - betDealerComm) * 100) / 100);
             const betUserComm = Math.round(betTotal * (userCommRate / 100) * 100) / 100;
             totalDealerComm = Math.round((totalDealerComm + betDealerComm) * 100) / 100;
             totalUserComm = Math.round((totalUserComm + betUserComm) * 100) / 100;
@@ -2723,7 +2831,7 @@ const placeBulkBets = (uId, gId, groups, placedBy = 'USER') => {
                 cycleKey: activeCycleKey
             };
             createBet(b);
-            // 2. Automatically record 100% of collected game amount in Admin Second Wallet
+            // 2. Deduct assigned dealer commission first; record remaining balance in Game Collection Wallet
             addSecondWalletTransaction({
                 adminId: admin.id,
                 gameId: rawGame.id,
@@ -2732,27 +2840,22 @@ const placeBulkBets = (uId, gId, groups, placedBy = 'USER') => {
                 userName: user.name,
                 betId: b.id,
                 txType: 'COLLECTION',
-                description: `Game Collection: ${rawGame.name} (${user.name} · ${g.subGameType})`,
+                description: betDealerComm > 0
+                    ? `Net Collection (${rawGame.name} · ${user.name} · ${g.subGameType}) after ${dealerCommRate}% Dealer Comm (PKR ${betDealerComm.toLocaleString()})`
+                    : `Game Collection: ${rawGame.name} (${user.name} · ${g.subGameType})`,
                 grossAmount: betTotal,
                 debit: 0,
-                credit: betTotal
+                credit: betNetCollection
             });
             created.push({ ...b, numbers: g.numbers });
         });
 
-        // 3. Record configured Dealer Commission (Admin -> Dealer) and User Commission (Dealer -> User) in ledgers
+        // 3. Credit assigned dealer's commission directly from submitted collection (does not touch Admin Main Wallet)
         if (totalDealerComm > 0) {
-            addLedgerEntry(
-                admin.id,
-                'ADMIN',
-                `Dealer Commission (${dealerCommRate}%): ${dealer.name} (${dealer.id}) · ${rawGame.name} [${user.name}]`,
-                totalDealerComm,
-                0
-            );
             addLedgerEntry(
                 dealer.id,
                 'DEALER',
-                `Admin Commission (${dealerCommRate}% · ${rawGame.name} · ${user.name})`,
+                `Collection Commission (${dealerCommRate}% · ${rawGame.name} · ${user.name})`,
                 0,
                 totalDealerComm
             );

@@ -412,7 +412,7 @@ const AdminPanel: React.FC<any> = ({
                 } else {
                     setMarketNotice({
                         type: 'success',
-                        message: `${game.name} auto-drawn (#${s.winningNumber}) via CSPRNG (Fair pool: ${audit?.eligibleCandidatesCount ?? '-'}/${audit?.solventCandidatesCount ?? audit?.eligibleCandidatesCount ?? '-'} solvent, ${audit?.maxEligibleClients ?? s.winnersCount} client(s)) | Collected PKR ${Number(s.totalCollection).toLocaleString()} | 10% Comm PKR ${Number(s.commissionAmount).toLocaleString()} | Paid PKR ${Number(s.totalPaidOut).toLocaleString()} to ${s.winnersCount} ticket(s). Proof: ${audit?.proofHash?.slice(0, 12) || 'LOCKED'}...`
+                        message: `${game.name} auto-drawn (#${s.winningNumber}) via CSPRNG (Fair pool: ${audit?.eligibleCandidatesCount ?? '-'}/${audit?.solventCandidatesCount ?? audit?.eligibleCandidatesCount ?? '-'} solvent, ${audit?.maxEligibleClients ?? s.winnersCount} client(s)) | Gross PKR ${Number(s.totalCollection).toLocaleString()} | Dealer PKR ${Number(s.dealerCommission ?? 0).toLocaleString()} | Net PKR ${Number(s.netCollection ?? s.totalCollection).toLocaleString()} | 10% Profit PKR ${Number(s.commissionAmount).toLocaleString()} | Paid PKR ${Number(s.totalPaidOut).toLocaleString()} to ${s.winnersCount} ticket(s). Proof: ${audit?.proofHash?.slice(0, 12) || 'LOCKED'}...`
                     });
                 }
             } else {
@@ -743,6 +743,8 @@ const AdminPanel: React.FC<any> = ({
     const transferableBalance = secondWalletReport?.transferableBalance ?? admin?.transferableSecondWallet ?? summary?.totals?.transferableBalance ?? 0;
     const carryoverPool = secondWalletReport?.carryoverPool ?? transferableBalance;
     const totalCollectionToday = summary?.totals?.totalPlayedAmount ?? summary?.totals?.totalStake ?? admin?.totalCollectionToday ?? 0;
+    const totalDealerCommissionToday = summary?.totals?.totalDealerCommissions ?? secondWalletReport?.totals?.totalDealerCommission ?? 0;
+    const netRemainingCollectionToday = Math.max(0, Math.round((totalCollectionToday - totalDealerCommissionToday) * 100) / 100);
     const totalGameWalletTransferred = summary?.totals?.totalGameWalletTransferred ?? secondWalletReport?.totals?.totalGameWalletTransferred ?? 0;
     const totalCommissionTransferred = summary?.totals?.totalCommissionTransferred ?? secondWalletReport?.totals?.totalCommissionTransferred ?? 0;
 
@@ -822,9 +824,9 @@ const AdminPanel: React.FC<any> = ({
                     </div>
 
                     <div className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-4 gap-6">
-                        <StatCard title="Total Collection" value={`PKR ${totalCollectionToday.toLocaleString()}`} color="text-white" icon={Icons.chartBar} />
-                        <StatCard title="Winner Payouts (90%)" value={`PKR ${summary.totals.totalPayouts.toLocaleString()}`} color="text-emerald-500" icon={Icons.checkCircle} />
-                        <StatCard title="Commission (10%)" value={`PKR ${summary.totals.totalCommissions.toLocaleString()}`} color="text-amber-500" icon={Icons.userGroup} />
+                        <StatCard title="Gross Collection" value={`PKR ${totalCollectionToday.toLocaleString()}`} color="text-white" icon={Icons.chartBar} />
+                        <StatCard title="Winner Payouts (90% Net)" value={`PKR ${summary.totals.totalPayouts.toLocaleString()}`} color="text-emerald-500" icon={Icons.checkCircle} />
+                        <StatCard title="Admin Profit (10% Net)" value={`PKR ${summary.totals.totalCommissions.toLocaleString()}`} color="text-amber-500" icon={Icons.userGroup} />
                         <StatCard title="Net Retained" value={`PKR ${summary.totals.netProfit.toLocaleString()}`} color="text-red-500" icon={Icons.wallet} />
                     </div>
 
@@ -882,7 +884,7 @@ const AdminPanel: React.FC<any> = ({
                                 <div className="flex items-center justify-between gap-2">
                                     <div>
                                         <p className="text-[10px] font-black text-sky-400 uppercase tracking-[0.2em]">Game Collection Wallet</p>
-                                        <p className="text-xs text-slate-400 mt-0.5">Collections, 90% payouts &amp; reserves</p>
+                                        <p className="text-xs text-slate-400 mt-0.5">Net after dealer comm, payouts &amp; reserves</p>
                                     </div>
                                     <button
                                         type="button"
@@ -900,11 +902,17 @@ const AdminPanel: React.FC<any> = ({
                                 </p>
                                 <div className="border-t border-white/5 pt-3 space-y-2 font-mono text-xs tabular-nums">
                                     <div className="flex items-center justify-between text-slate-400">
-                                        <span>Total Collections</span>
-                                        <strong className="text-white">PKR {totalCollectionToday.toLocaleString(undefined, { minimumFractionDigits: 2, maximumFractionDigits: 2 })}</strong>
+                                        <span>Gross / Dealer Comm</span>
+                                        <strong className="text-white">
+                                            {totalCollectionToday.toLocaleString()} <span className="text-rose-400">(-{totalDealerCommissionToday.toLocaleString()})</span>
+                                        </strong>
                                     </div>
                                     <div className="flex items-center justify-between text-slate-400">
-                                        <span>Winner Payouts (90%)</span>
+                                        <span>Remaining Pool (Net)</span>
+                                        <strong className="text-white">PKR {netRemainingCollectionToday.toLocaleString(undefined, { minimumFractionDigits: 2, maximumFractionDigits: 2 })}</strong>
+                                    </div>
+                                    <div className="flex items-center justify-between text-slate-400">
+                                        <span>Winner Payouts (90% Net)</span>
                                         <strong className="text-emerald-400">PKR {(summary.totals.totalPayouts || 0).toLocaleString(undefined, { minimumFractionDigits: 2, maximumFractionDigits: 2 })}</strong>
                                     </div>
                                     <div className="flex items-center justify-between text-slate-400">
@@ -973,7 +981,7 @@ const AdminPanel: React.FC<any> = ({
                                 <div className="flex items-center justify-between gap-2">
                                     <div>
                                         <p className="text-[10px] font-black text-amber-400 uppercase tracking-[0.2em]">Commission Wallet</p>
-                                        <p className="text-xs text-slate-400 mt-0.5">10% platform commission earned</p>
+                                        <p className="text-xs text-slate-400 mt-0.5">10% Admin profit on remaining pool</p>
                                     </div>
                                     <button
                                         type="button"
@@ -995,7 +1003,7 @@ const AdminPanel: React.FC<any> = ({
                                         <strong className="text-amber-400">PKR {commissionWalletBalance.toLocaleString(undefined, { minimumFractionDigits: 2, maximumFractionDigits: 2 })}</strong>
                                     </div>
                                     <div className="flex items-center justify-between text-slate-400">
-                                        <span>Cycle 10% Earned</span>
+                                        <span>Cycle 10% Profit (Net)</span>
                                         <strong className="text-white">PKR {(summary.totals.totalCommissions || 0).toLocaleString(undefined, { minimumFractionDigits: 2, maximumFractionDigits: 2 })}</strong>
                                     </div>
                                     <div className="flex items-center justify-between text-slate-400">
@@ -1071,23 +1079,31 @@ const AdminPanel: React.FC<any> = ({
                                     </div>
                                     <div className="grid grid-cols-3 gap-2 font-mono text-[11px] tabular-nums">
                                         <div className="bg-slate-950/60 rounded-xl p-2.5 border border-white/5">
-                                            <span className="block text-[9px] text-slate-500 uppercase">Collection</span>
+                                            <span className="block text-[9px] text-slate-500 uppercase">Gross</span>
                                             <span className="text-white font-bold">{g.totalStake.toLocaleString()}</span>
                                         </div>
                                         <div className="bg-slate-950/60 rounded-xl p-2.5 border border-white/5">
-                                            <span className="block text-[9px] text-slate-500 uppercase">10% Comm</span>
+                                            <span className="block text-[9px] text-slate-500 uppercase">Dealer Comm</span>
+                                            <span className="text-rose-400 font-bold">{(g.dealerCommission || 0).toLocaleString()}</span>
+                                        </div>
+                                        <div className="bg-slate-950/60 rounded-xl p-2.5 border border-white/5">
+                                            <span className="block text-[9px] text-slate-500 uppercase">Remaining</span>
+                                            <span className="text-sky-300 font-bold">{(g.netCollection ?? Math.max(0, g.totalStake - (g.dealerCommission || 0))).toLocaleString()}</span>
+                                        </div>
+                                        <div className="bg-slate-950/60 rounded-xl p-2.5 border border-white/5">
+                                            <span className="block text-[9px] text-slate-500 uppercase">10% Profit</span>
                                             <span className="text-amber-400 font-bold">{(g.totalCommissions || 0).toLocaleString()}</span>
                                         </div>
                                         <div className="bg-slate-950/60 rounded-xl p-2.5 border border-white/5">
-                                            <span className="block text-[9px] text-slate-500 uppercase">90% Payout</span>
+                                            <span className="block text-[9px] text-slate-500 uppercase">Winner Paid</span>
                                             <span className="text-emerald-400 font-bold">{g.totalPayouts.toLocaleString()}</span>
                                         </div>
                                         <div className="bg-slate-950/60 rounded-xl p-2.5 border border-white/5">
                                             <span className="block text-[9px] text-slate-500 uppercase">Unclaimed</span>
                                             <span className="text-sky-400 font-bold">{(g.savedToSecret || 0).toLocaleString()}</span>
                                         </div>
-                                        <div className="col-span-2 bg-slate-950/60 rounded-xl p-2.5 border border-white/5">
-                                            <span className="block text-[9px] text-slate-500 uppercase">Net Retained</span>
+                                        <div className="col-span-3 bg-slate-950/60 rounded-xl p-2.5 border border-white/5 flex items-center justify-between">
+                                            <span className="text-[9px] text-slate-500 uppercase">Net Retained</span>
                                             <span className="text-white font-black">{g.netProfit.toLocaleString()}</span>
                                         </div>
                                     </div>
@@ -1101,14 +1117,16 @@ const AdminPanel: React.FC<any> = ({
                         </div>
                         {/* Desktop table view */}
                         <div className="hidden md:block overflow-x-auto">
-                            <table className="w-full min-w-[720px] text-left">
+                            <table className="w-full min-w-[820px] text-left">
                                 <thead className="bg-white/5">
                                     <tr>
                                         <th className="p-5 text-[9px] font-black text-slate-500 uppercase tracking-widest">Market</th>
                                         <th className="p-5 text-[9px] font-black text-slate-500 uppercase tracking-widest">Result</th>
-                                        <th className="p-5 text-[9px] font-black text-slate-500 uppercase tracking-widest text-right">Collection</th>
-                                        <th className="p-5 text-[9px] font-black text-slate-500 uppercase tracking-widest text-right">10% Comm</th>
-                                        <th className="p-5 text-[9px] font-black text-slate-500 uppercase tracking-widest text-right">90% Payout</th>
+                                        <th className="p-5 text-[9px] font-black text-slate-500 uppercase tracking-widest text-right">Gross</th>
+                                        <th className="p-5 text-[9px] font-black text-slate-500 uppercase tracking-widest text-right">Dealer Comm</th>
+                                        <th className="p-5 text-[9px] font-black text-slate-500 uppercase tracking-widest text-right">Remaining</th>
+                                        <th className="p-5 text-[9px] font-black text-slate-500 uppercase tracking-widest text-right">10% Profit</th>
+                                        <th className="p-5 text-[9px] font-black text-slate-500 uppercase tracking-widest text-right">90% Paid</th>
                                         <th className="p-5 text-[9px] font-black text-slate-500 uppercase tracking-widest text-right">Unclaimed</th>
                                         <th className="p-5 text-[9px] font-black text-slate-500 uppercase tracking-widest text-right">Retained</th>
                                     </tr>
@@ -1119,6 +1137,8 @@ const AdminPanel: React.FC<any> = ({
                                             <td className="p-5 text-white font-black uppercase tracking-widest">{g.gameName}</td>
                                             <td className="p-5"><span className="bg-slate-950 px-3 py-1 rounded-lg border border-white/10 text-amber-500 russo">{g.winningNumber}</span></td>
                                             <td className="p-5 text-right">{g.totalStake.toLocaleString()}</td>
+                                            <td className="p-5 text-right text-rose-400">{(g.dealerCommission || 0).toLocaleString()}</td>
+                                            <td className="p-5 text-right text-sky-300">{(g.netCollection ?? Math.max(0, g.totalStake - (g.dealerCommission || 0))).toLocaleString()}</td>
                                             <td className="p-5 text-right text-amber-400">{(g.totalCommissions || 0).toLocaleString()}</td>
                                             <td className="p-5 text-right text-emerald-500">{g.totalPayouts.toLocaleString()}</td>
                                             <td className="p-5 text-right text-sky-400">{(g.savedToSecret || 0).toLocaleString()}</td>
@@ -1126,7 +1146,7 @@ const AdminPanel: React.FC<any> = ({
                                         </tr>
                                     ))}
                                     {summary.games.length === 0 && (
-                                        <tr><td colSpan={7} className="p-12 text-center text-slate-600 uppercase tracking-widest">{summaryDate ? `No settled markets recorded on ${summaryDate}` : 'No settled markets in the current cycle yet'}</td></tr>
+                                        <tr><td colSpan={9} className="p-12 text-center text-slate-600 uppercase tracking-widest">{summaryDate ? `No settled markets recorded on ${summaryDate}` : 'No settled markets in the current cycle yet'}</td></tr>
                                     )}
                                 </tbody>
                             </table>
@@ -1351,7 +1371,7 @@ const AdminPanel: React.FC<any> = ({
                                 <div className="bg-slate-900/40 rounded-[2.5rem] border border-white/5 overflow-hidden">
                                     <div className="p-6 sm:p-8 border-b border-white/5 flex justify-between items-center">
                                         <h3 className="text-sm font-black text-white uppercase tracking-widest">Live Cycle — Game-Wise Collections</h3>
-                                        <span className="text-[10px] font-mono text-slate-400">Auto-synced to 2nd Wallet on every ticket</span>
+                                        <span className="text-[10px] font-mono text-slate-400">Net after dealer comm auto-synced to Game Wallet</span>
                                     </div>
                                     <div className="overflow-x-auto no-scrollbar">
                                         <table className="w-full text-left">
@@ -1361,8 +1381,10 @@ const AdminPanel: React.FC<any> = ({
                                                     <th className="p-5 text-[9px] font-black text-slate-500 uppercase tracking-widest">Draw</th>
                                                     <th className="p-5 text-[9px] font-black text-slate-500 uppercase tracking-widest">Status</th>
                                                     <th className="p-5 text-[9px] font-black text-slate-500 uppercase tracking-widest text-right">Bets</th>
-                                                    <th className="p-5 text-[9px] font-black text-slate-500 uppercase tracking-widest text-right">Collected (100%)</th>
-                                                    <th className="p-5 text-[9px] font-black text-slate-500 uppercase tracking-widest text-right">10% Comm</th>
+                                                    <th className="p-5 text-[9px] font-black text-slate-500 uppercase tracking-widest text-right">Gross</th>
+                                                    <th className="p-5 text-[9px] font-black text-slate-500 uppercase tracking-widest text-right">Dealer Comm</th>
+                                                    <th className="p-5 text-[9px] font-black text-slate-500 uppercase tracking-widest text-right">Remaining</th>
+                                                    <th className="p-5 text-[9px] font-black text-slate-500 uppercase tracking-widest text-right">10% Profit</th>
                                                     <th className="p-5 text-[9px] font-black text-slate-500 uppercase tracking-widest text-right">90% Pool</th>
                                                 </tr>
                                             </thead>
@@ -1386,6 +1408,8 @@ const AdminPanel: React.FC<any> = ({
                                                         </td>
                                                         <td className="p-5 text-right text-slate-300">{row.betsCount}</td>
                                                         <td className="p-5 text-right text-white font-bold">PKR {row.totalCollection.toLocaleString()}</td>
+                                                        <td className="p-5 text-right text-rose-400">PKR {(row.dealerCommission ?? 0).toLocaleString()}</td>
+                                                        <td className="p-5 text-right text-sky-300">PKR {(row.netCollection ?? row.totalCollection).toLocaleString()}</td>
                                                         <td className="p-5 text-right text-amber-400">PKR {row.projectedCommission.toLocaleString()}</td>
                                                         <td className="p-5 text-right text-emerald-400">PKR {row.projectedWinnerPool.toLocaleString()}</td>
                                                     </tr>
@@ -1409,8 +1433,10 @@ const AdminPanel: React.FC<any> = ({
                                                 <th className="p-5 text-[9px] font-black text-slate-500 uppercase tracking-widest">Cycle</th>
                                                 <th className="p-5 text-[9px] font-black text-slate-500 uppercase tracking-widest">Game</th>
                                                 <th className="p-5 text-[9px] font-black text-slate-500 uppercase tracking-widest">Result</th>
-                                                <th className="p-5 text-[9px] font-black text-slate-500 uppercase tracking-widest text-right">Collection</th>
-                                                <th className="p-5 text-[9px] font-black text-slate-500 uppercase tracking-widest text-right">10% Comm</th>
+                                                <th className="p-5 text-[9px] font-black text-slate-500 uppercase tracking-widest text-right">Gross</th>
+                                                <th className="p-5 text-[9px] font-black text-slate-500 uppercase tracking-widest text-right">Dealer Comm</th>
+                                                <th className="p-5 text-[9px] font-black text-slate-500 uppercase tracking-widest text-right">Remaining</th>
+                                                <th className="p-5 text-[9px] font-black text-slate-500 uppercase tracking-widest text-right">10% Profit</th>
                                                 <th className="p-5 text-[9px] font-black text-slate-500 uppercase tracking-widest text-right">90% Paid</th>
                                                 <th className="p-5 text-[9px] font-black text-slate-500 uppercase tracking-widest text-right">Unclaimed</th>
                                                 <th className="p-5 text-[9px] font-black text-slate-500 uppercase tracking-widest text-right">Winners</th>
@@ -1429,6 +1455,8 @@ const AdminPanel: React.FC<any> = ({
                                                         )}
                                                     </td>
                                                     <td className="p-5 text-right text-white">PKR {s.totalCollection.toLocaleString()}</td>
+                                                    <td className="p-5 text-right text-rose-400">PKR {(s.dealerCommission ?? 0).toLocaleString()}</td>
+                                                    <td className="p-5 text-right text-sky-300">PKR {(s.netCollection ?? Math.max(0, s.totalCollection - (s.dealerCommission ?? 0))).toLocaleString()}</td>
                                                     <td className="p-5 text-right text-amber-400">PKR {s.commissionAmount.toLocaleString()}</td>
                                                     <td className="p-5 text-right text-emerald-400">
                                                         {s.status === 'NO_RESULT_REFUNDED'
@@ -1447,7 +1475,7 @@ const AdminPanel: React.FC<any> = ({
                                                 </tr>
                                             ))}
                                             {filteredSettlements.length === 0 && (
-                                                <tr><td colSpan={8} className="p-16 text-center text-slate-600 uppercase tracking-widest">No settled games recorded yet</td></tr>
+                                                <tr><td colSpan={10} className="p-16 text-center text-slate-600 uppercase tracking-widest">No settled games recorded yet</td></tr>
                                             )}
                                         </tbody>
                                     </table>
@@ -1461,7 +1489,7 @@ const AdminPanel: React.FC<any> = ({
                         <div className="space-y-8">
                             <div className="bg-slate-900/40 rounded-[2.5rem] border border-white/5 overflow-hidden">
                                 <div className="p-6 sm:p-8 border-b border-white/5 flex flex-wrap justify-between items-center gap-3">
-                                    <h3 className="text-sm font-black text-amber-400 uppercase tracking-widest">10% Platform Commission Report</h3>
+                                    <h3 className="text-sm font-black text-amber-400 uppercase tracking-widest">10% Admin Profit Report (Remaining Pool)</h3>
                                     <div className="flex flex-wrap items-center gap-4 text-xs font-mono tabular-nums">
                                         <span className="text-slate-300">Wallet Balance: <strong className="text-amber-400">PKR {commissionWalletBalance.toLocaleString()}</strong></span>
                                         <span className="text-amber-400 font-bold">
@@ -1476,9 +1504,9 @@ const AdminPanel: React.FC<any> = ({
                                                 <th className="p-5 text-[9px] font-black text-slate-500 uppercase tracking-widest">Settled At</th>
                                                 <th className="p-5 text-[9px] font-black text-slate-500 uppercase tracking-widest">Game</th>
                                                 <th className="p-5 text-[9px] font-black text-slate-500 uppercase tracking-widest">Result #</th>
-                                                <th className="p-5 text-[9px] font-black text-slate-500 uppercase tracking-widest text-right">Eligible Pool</th>
+                                                <th className="p-5 text-[9px] font-black text-slate-500 uppercase tracking-widest text-right">Remaining Pool</th>
                                                 <th className="p-5 text-[9px] font-black text-slate-500 uppercase tracking-widest text-right">Rate</th>
-                                                <th className="p-5 text-[9px] font-black text-slate-500 uppercase tracking-widest text-right">Commission Earned</th>
+                                                <th className="p-5 text-[9px] font-black text-slate-500 uppercase tracking-widest text-right">Admin Profit</th>
                                                 <th className="p-5 text-[9px] font-black text-slate-500 uppercase tracking-widest">Verified By</th>
                                             </tr>
                                         </thead>
@@ -1488,7 +1516,7 @@ const AdminPanel: React.FC<any> = ({
                                                     <td className="p-5 text-slate-400 whitespace-nowrap">{new Date(s.settledAt).toLocaleString()}</td>
                                                     <td className="p-5 text-white font-black uppercase">{s.gameName}</td>
                                                     <td className="p-5 text-amber-400 font-bold">{s.winningNumber}</td>
-                                                    <td className="p-5 text-right text-slate-300">PKR {s.totalCollection.toLocaleString()}</td>
+                                                    <td className="p-5 text-right text-slate-300">PKR {(s.netCollection ?? Math.max(0, s.totalCollection - (s.dealerCommission ?? 0))).toLocaleString()}</td>
                                                     <td className="p-5 text-right text-slate-400">{Math.round(s.commissionRate * 100)}%</td>
                                                     <td className="p-5 text-right font-black text-amber-400">PKR {s.commissionAmount.toLocaleString()}</td>
                                                     <td className="p-5 text-slate-400 uppercase">{s.verifiedBy || 'Guru'}</td>
@@ -1698,9 +1726,9 @@ const AdminPanel: React.FC<any> = ({
                                                 </div>
                                             </div>
                                             <div className="grid grid-cols-2 sm:grid-cols-6 gap-2 text-[10px] font-mono bg-slate-900/60 p-3 rounded-xl border border-white/5">
-                                                <div><span className="text-slate-500 block">Bets</span><strong className="text-white">{audit.participatingBetsCount}</strong></div>
-                                                <div><span className="text-slate-500 block">Collected</span><strong className="text-white">PKR {audit.totalCollection.toLocaleString()}</strong></div>
-                                                <div><span className="text-slate-500 block">10% Comm</span><strong className="text-amber-400">PKR {audit.commissionAmount.toLocaleString()}</strong></div>
+                                                <div><span className="text-slate-500 block">Bets / Gross</span><strong className="text-white">{audit.participatingBetsCount} · PKR {audit.totalCollection.toLocaleString()}</strong></div>
+                                                <div><span className="text-slate-500 block">Remaining Pool</span><strong className="text-sky-300">PKR {(audit.netCollection ?? Math.max(0, audit.totalCollection - (audit.dealerCommission || 0))).toLocaleString()}</strong></div>
+                                                <div><span className="text-slate-500 block">10% Profit</span><strong className="text-amber-400">PKR {audit.commissionAmount.toLocaleString()}</strong></div>
                                                 <div><span className="text-slate-500 block">90% Pool</span><strong className="text-sky-400">PKR {audit.winnerPoolAmount.toLocaleString()}</strong></div>
                                                 <div><span className="text-slate-500 block">{isNoResultRefund ? 'Refunded' : 'Paid Out'}</span><strong className={isNoResultRefund ? 'text-sky-400' : 'text-emerald-400'}>PKR {(isNoResultRefund ? audit.totalCollection : audit.totalPaidOut).toLocaleString()}</strong></div>
                                                 <div><span className="text-slate-500 block">Winners</span><strong className="text-white">{audit.winnersCount}</strong></div>
@@ -1944,9 +1972,11 @@ const AdminPanel: React.FC<any> = ({
                         const s = summaryGamesMap.get(String(g.name || '').toUpperCase());
                         const gameBets = mBets.filter(b => b.gameId === g.id);
                         const collection = s?.totalStake ?? Math.round(gameBets.reduce((sum, b) => sum + (Number(b.totalAmount) || 0), 0) * 100) / 100;
-                        const comm = s?.totalCommissions ?? Math.round(collection * 0.10 * 100) / 100;
+                        const dealerComm = s?.dealerCommission ?? Math.round(gameBets.reduce((sum, b) => sum + (Number(b.dealerCommission) || 0), 0) * 100) / 100;
+                        const netCollection = s?.netCollection ?? Math.max(0, Math.round((collection - dealerComm) * 100) / 100);
+                        const comm = s?.totalCommissions ?? Math.round(netCollection * 0.10 * 100) / 100;
                         const payouts = s?.totalPayouts ?? allPayoutRecords.filter(p => p.gameId === g.id).reduce((sum, p) => sum + (Number(p.payoutAmount) || 0), 0);
-                        const retained = s?.netProfit ?? Math.round((comm + Math.max(0, collection - comm - payouts)) * 100) / 100;
+                        const retained = s?.netProfit ?? Math.round((comm + Math.max(0, netCollection - comm - payouts)) * 100) / 100;
                         const winnersCount = allPayoutRecords.filter(p => p.gameId === g.id || p.gameName === g.name).length;
                         return {
                             game: g,
@@ -2985,8 +3015,8 @@ const AdminPanel: React.FC<any> = ({
 
                                     {(game.totalPool ?? 0) > 0 && (
                                         <div className="flex justify-between items-center text-[10px] font-mono bg-slate-950/40 px-3 py-2 rounded-xl border border-white/5 mb-2">
-                                            <span className="text-slate-400">2nd Wallet: PKR {(game.totalPool || 0).toLocaleString()}</span>
-                                            <span className="text-amber-400 font-bold">10%: {(game.commissionPool ?? Math.round((game.totalPool || 0) * 0.1 * 100) / 100).toLocaleString()}</span>
+                                            <span className="text-slate-400">Net Pool: PKR {(game.netPool ?? Math.max(0, (game.totalPool || 0) - (game.dealerCommissionPool || 0))).toLocaleString()}</span>
+                                            <span className="text-amber-400 font-bold">10%: {(game.commissionPool ?? Math.round(((game.netPool ?? game.totalPool) || 0) * 0.1 * 100) / 100).toLocaleString()}</span>
                                         </div>
                                     )}
 
