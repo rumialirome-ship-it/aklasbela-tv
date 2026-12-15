@@ -28,6 +28,25 @@ export type SecondWalletTxType =
   | 'REFUND'
   | 'TRANSFER_TO_MAIN';
 
+export type CommissionWalletTxType =
+  | 'COMMISSION_EARNED'
+  | 'TRANSFER_TO_MAIN';
+
+export interface CommissionWalletTransaction {
+  id: string;
+  adminId: string;
+  gameId?: string | null;
+  gameName?: string | null;
+  settlementId?: string | null;
+  txType: CommissionWalletTxType;
+  description: string;
+  grossAmount: number;
+  debit: number;
+  credit: number;
+  balance: number;
+  timestamp: string | Date;
+}
+
 export interface SecondWalletTransaction {
   id: string;
   adminId: string;
@@ -132,6 +151,8 @@ export interface DrawAudit {
 
 export interface SecondWalletReport {
   secondWalletBalance: number;
+  gameCollectionWalletBalance?: number;
+  commissionWalletBalance?: number;
   mainWalletBalance: number;
   reservedUnsettledPool: number;
   transferableBalance: number;
@@ -145,6 +166,8 @@ export interface SecondWalletReport {
     totalUnclaimedRetained: number;
     totalCarryoverUsed?: number;
     totalRefunded?: number;
+    totalGameWalletTransferred?: number;
+    totalCommissionTransferred?: number;
     settledGamesCount: number;
     payoutRecordsCount: number;
   };
@@ -155,12 +178,15 @@ export interface SecondWalletReport {
     totalUnclaimedRetained: number;
     totalCarryoverUsed?: number;
     totalRefunded?: number;
+    totalGameWalletTransferred?: number;
+    totalCommissionTransferred?: number;
     settledGamesCount: number;
   };
   activeGameCollections: ActiveGameCollectionRow[];
   settlements: GameSettlement[];
   payoutRecords: PayoutRecord[];
   transactions: SecondWalletTransaction[];
+  commissionTransactions?: CommissionWalletTransaction[];
   drawAudits?: DrawAudit[];
 }
 
@@ -199,6 +225,8 @@ export interface Admin {
   password: string;
   wallet: number;
   secondWallet?: number;
+  gameCollectionWallet?: number;
+  commissionWallet?: number;
   secretWallet?: number;
   reservedUnsettledPool?: number;
   transferableSecondWallet?: number;
@@ -206,7 +234,8 @@ export interface Admin {
   prizeRates: PrizeRates;
   avatarUrl?: string;
   ledger: LedgerEntry[];
-  secretLedger?: LedgerEntry[];
+  secretLedger?: SecondWalletTransaction[];
+  commissionLedger?: CommissionWalletTransaction[];
 }
 
 export interface Game {

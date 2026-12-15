@@ -343,11 +343,36 @@ app.post('/api/admin/second-wallet/transfer', authMiddleware, (req, res) => {
     } catch (e) { res.status(e.status || 400).json({ message: e.message }); }
 });
 
+app.post('/api/admin/game-wallet/transfer', authMiddleware, (req, res) => {
+    if (req.user.role !== 'ADMIN') return res.status(403).end();
+    const { amount } = req.body || {};
+    try {
+        const account = database.transferFromSecondWallet(req.user.id, amount);
+        res.json({ success: true, account });
+    } catch (e) { res.status(e.status || 400).json({ message: e.message }); }
+});
+
 app.post('/api/admin/secret-wallet/transfer', authMiddleware, (req, res) => {
     if (req.user.role !== 'ADMIN') return res.status(403).end();
     const { amount } = req.body || {};
     try {
         const account = database.transferFromSecondWallet(req.user.id, amount);
+        res.json({ success: true, account });
+    } catch (e) { res.status(e.status || 400).json({ message: e.message }); }
+});
+
+app.get('/api/admin/commission-wallet/transactions', authMiddleware, (req, res) => {
+    if (req.user.role !== 'ADMIN') return res.status(403).end();
+    try {
+        res.json({ transactions: database.getCommissionWalletTransactions(req.query) });
+    } catch (e) { res.status(e.status || 400).json({ message: e.message }); }
+});
+
+app.post('/api/admin/commission-wallet/transfer', authMiddleware, (req, res) => {
+    if (req.user.role !== 'ADMIN') return res.status(403).end();
+    const { amount } = req.body || {};
+    try {
+        const account = database.transferFromCommissionWallet(req.user.id, amount);
         res.json({ success: true, account });
     } catch (e) { res.status(e.status || 400).json({ message: e.message }); }
 });

@@ -2,7 +2,7 @@
 import React, { useState, useMemo, useEffect, useRef, useCallback } from 'react';
 import {
     Dealer, User, Game, LedgerEntry, Bet, SubGameType, NumberLimit,
-    SecondWalletReport, SecondWalletTransaction, GameSettlement, PayoutRecord, DrawAudit
+    SecondWalletReport, SecondWalletTransaction, CommissionWalletTransaction, GameSettlement, PayoutRecord, DrawAudit
 } from '../types';
 import { Icons, getDynamicLogo } from '../constants';
 import { useAuth } from '../hooks/useAuth';
@@ -112,12 +112,17 @@ const AdminPanel: React.FC<any> = ({
     const [selectedGameForConfig, setSelectedGameForConfig] = useState<Game | undefined>(undefined);
     const [viewingLedger, setViewingLedger] = useState<any>(null);
 
-    // Second Wallet UI states
+    // Game Collection Wallet & Commission Wallet UI states
     const [showSecondBalance, setShowSecondBalance] = useState(true);
+    const [showCommissionBalance, setShowCommissionBalance] = useState(true);
     const [isSecondLedgerOpen, setIsSecondLedgerOpen] = useState(false);
+    const [isCommissionLedgerOpen, setIsCommissionLedgerOpen] = useState(false);
     const [transferAmount, setTransferAmount] = useState('');
     const [transferStatus, setTransferStatus] = useState<{ type: 'success' | 'error'; message: string } | null>(null);
     const [isTransferring, setIsTransferring] = useState(false);
+    const [commissionTransferAmount, setCommissionTransferAmount] = useState('');
+    const [commissionTransferStatus, setCommissionTransferStatus] = useState<{ type: 'success' | 'error'; message: string } | null>(null);
+    const [isTransferringCommission, setIsTransferringCommission] = useState(false);
     const [secondReportSubTab, setSecondReportSubTab] = useState<'collections' | 'commissions' | 'payouts' | 'transactions' | 'audits'>('collections');
     const [txTypeFilter, setTxTypeFilter] = useState<string>('ALL');
     const [reportGameFilter, setReportGameFilter] = useState<string>('ALL');
@@ -508,17 +513,41 @@ const AdminPanel: React.FC<any> = ({
         setIsTransferring(true);
         setTransferStatus(null);
         try {
-            await fetchWithAuth('/api/admin/second-wallet/transfer', {
+            await fetchWithAuth('/api/admin/game-wallet/transfer', {
                 method: 'POST',
                 body: JSON.stringify({ amount: amt })
             });
             setTransferAmount('');
-            setTransferStatus({ type: 'success', message: `Transferred PKR ${amt.toLocaleString()} from Second Wallet to Main Admin Wallet.` });
+            setTransferStatus({ type: 'success', message: `Transferred PKR ${amt.toLocaleString()} from Game Collection Wallet to Main Admin Wallet.` });
             await refreshAnalyticalData(true);
         } catch (err: any) {
             setTransferStatus({ type: 'error', message: err.message || 'Transfer failed.' });
         } finally {
             setIsTransferring(false);
+        }
+    };
+
+    const handleCommissionWalletTransfer = async (e: React.FormEvent) => {
+        e.preventDefault();
+        const amt = parseFloat(commissionTransferAmount);
+        if (!amt || isNaN(amt) || amt <= 0) {
+            setCommissionTransferStatus({ type: 'error', message: 'Enter a valid amount greater than 0.' });
+            return;
+        }
+        setIsTransferringCommission(true);
+        setCommissionTransferStatus(null);
+        try {
+            await fetchWithAuth('/api/admin/commission-wallet/transfer', {
+                method: 'POST',
+                body: JSON.stringify({ amount: amt })
+            });
+            setCommissionTransferAmount('');
+            setCommissionTransferStatus({ type: 'success', message: `Transferred PKR ${amt.toLocaleString()} from Commission Wallet to Main Admin Wallet.` });
+            await refreshAnalyticalData(true);
+        } catch (err: any) {
+            setCommissionTransferStatus({ type: 'error', message: err.message || 'Transfer failed.' });
+        } finally {
+            setIsTransferringCommission(false);
         }
     };
 
@@ -695,7 +724,7 @@ const AdminPanel: React.FC<any> = ({
 
     const tabs = [
         { id: 'dashboard', label: 'Financials', icon: Icons.chartBar },
-        { id: 'secondWallet', label: '2nd Wallet', icon: Icons.wallet },
+        { id: 'secondWallet', label: 'Wallets', icon: Icons.wallet },
         { id: 'games', label: 'Markets', icon: Icons.gamepad },
         { id: 'dealers', label: 'Dealers', icon: Icons.userGroup },
         { id: 'adminDealerLedger', label: 'Admin-Dealer Ledger', icon: Icons.bookOpen },
@@ -707,11 +736,15 @@ const AdminPanel: React.FC<any> = ({
         { id: 'limits', label: 'Limits', icon: Icons.eyeOff },
     ];
 
+    const mainAdminWalletBalance = summary?.totals?.mainWalletBalance ?? secondWalletReport?.mainWalletBalance ?? admin?.wallet ?? 0;
     const secondWalletBalance = secondWalletReport?.secondWalletBalance ?? admin?.secondWallet ?? summary?.totals?.secondWallet ?? 0;
+    const commissionWalletBalance = secondWalletReport?.commissionWalletBalance ?? admin?.commissionWallet ?? summary?.totals?.commissionWallet ?? 0;
     const reservedUnsettledPool = secondWalletReport?.reservedUnsettledPool ?? admin?.reservedUnsettledPool ?? summary?.totals?.reservedUnsettledPool ?? 0;
     const transferableBalance = secondWalletReport?.transferableBalance ?? admin?.transferableSecondWallet ?? summary?.totals?.transferableBalance ?? 0;
     const carryoverPool = secondWalletReport?.carryoverPool ?? transferableBalance;
     const totalCollectionToday = summary?.totals?.totalPlayedAmount ?? summary?.totals?.totalStake ?? admin?.totalCollectionToday ?? 0;
+    const totalGameWalletTransferred = summary?.totals?.totalGameWalletTransferred ?? secondWalletReport?.totals?.totalGameWalletTransferred ?? 0;
+    const totalCommissionTransferred = summary?.totals?.totalCommissionTransferred ?? secondWalletReport?.totals?.totalCommissionTransferred ?? 0;
 
     return (
         <div className="p-4 sm:p-8 max-w-7xl mx-auto min-h-screen">
@@ -795,88 +828,231 @@ const AdminPanel: React.FC<any> = ({
                         <StatCard title="Net Retained" value={`PKR ${summary.totals.netProfit.toLocaleString()}`} color="text-red-500" icon={Icons.wallet} />
                     </div>
 
-                    {/* SECOND WALLET: GAME COLLECTION & COMMISSION WALLET */}
-                    <div className="bg-gradient-to-br from-slate-900/90 via-slate-900/70 to-amber-950/20 rounded-[2.5rem] border border-amber-500/20 p-6 sm:p-8 shadow-2xl">
-                        <div className="flex flex-col lg:flex-row lg:items-center justify-between gap-6">
-                            <div className="space-y-2">
-                                <div className="flex flex-wrap items-center gap-3">
-                                    <span className="px-3 py-1 rounded-full bg-amber-500/10 border border-amber-500/20 text-amber-400 text-[9px] font-black uppercase tracking-widest">
-                                        Second Wallet
-                                    </span>
-                                    <span className="text-[10px] font-bold text-slate-400 uppercase tracking-widest">
-                                        Game Collection &amp; 10% Commission Wallet
-                                    </span>
+                    {/* THREE SEPARATED WALLETS: MAIN ADMIN, GAME COLLECTION, COMMISSION */}
+                    <div className="grid grid-cols-1 lg:grid-cols-3 gap-6 items-stretch">
+                        {/* 1. MAIN ADMIN WALLET */}
+                        <div className="bg-slate-900/60 rounded-[2rem] border border-white/10 p-5 sm:p-6 flex flex-col justify-between gap-5">
+                            <div className="space-y-4">
+                                <div className="flex items-center justify-between gap-2">
+                                    <div>
+                                        <p className="text-[10px] font-black text-slate-400 uppercase tracking-[0.2em]">Main Admin Wallet</p>
+                                        <p className="text-xs text-slate-500 mt-0.5">Actual available operating balance</p>
+                                    </div>
+                                    <span className="text-slate-400">{Icons.wallet}</span>
                                 </div>
-                                <div className="flex items-center gap-4">
-                                    <p className="text-3xl sm:text-4xl font-black russo text-amber-400 tracking-tighter">
-                                        {showSecondBalance
-                                            ? `PKR ${secondWalletBalance.toLocaleString(undefined, { minimumFractionDigits: 2, maximumFractionDigits: 2 })}`
-                                            : 'PKR ••••••'}
-                                    </p>
+                                <p className="text-2xl sm:text-3xl font-black russo text-white tracking-tighter tabular-nums">
+                                    PKR {Number(mainAdminWalletBalance).toLocaleString(undefined, { minimumFractionDigits: 2, maximumFractionDigits: 2 })}
+                                </p>
+                                <div className="border-t border-white/5 pt-3 space-y-2 font-mono text-xs tabular-nums">
+                                    <div className="flex items-center justify-between text-slate-400">
+                                        <span>Available Balance</span>
+                                        <strong className="text-white">PKR {Number(mainAdminWalletBalance).toLocaleString(undefined, { minimumFractionDigits: 2, maximumFractionDigits: 2 })}</strong>
+                                    </div>
+                                    <div className="flex items-center justify-between text-slate-400">
+                                        <span>From Game Wallet</span>
+                                        <strong className="text-sky-400">+PKR {Number(totalGameWalletTransferred).toLocaleString(undefined, { minimumFractionDigits: 2, maximumFractionDigits: 2 })}</strong>
+                                    </div>
+                                    <div className="flex items-center justify-between text-slate-400">
+                                        <span>From Comm Wallet</span>
+                                        <strong className="text-amber-400">+PKR {Number(totalCommissionTransferred).toLocaleString(undefined, { minimumFractionDigits: 2, maximumFractionDigits: 2 })}</strong>
+                                    </div>
+                                </div>
+                            </div>
+                            <div className="flex flex-wrap items-center gap-2 pt-2 border-t border-white/5">
+                                <button
+                                    type="button"
+                                    onClick={() => setViewingLedger({ id: admin?.id || 'Guru', name: admin?.name || 'Main Admin', type: 'admin', ledger: admin?.ledger || [] })}
+                                    className="flex-1 min-h-[44px] px-4 py-2.5 rounded-xl bg-slate-950/80 border border-white/10 hover:border-white/30 text-white text-[10px] font-black uppercase tracking-widest transition-all"
+                                >
+                                    Main Ledger History
+                                </button>
+                                <button
+                                    type="button"
+                                    onClick={() => setActiveTab('adminDealerLedger')}
+                                    className="min-h-[44px] px-4 py-2.5 rounded-xl bg-slate-950/80 border border-white/10 hover:border-white/30 text-slate-300 text-[10px] font-black uppercase tracking-widest transition-all"
+                                >
+                                    Dealer Flows
+                                </button>
+                            </div>
+                        </div>
+
+                        {/* 2. GAME COLLECTION WALLET */}
+                        <div className="bg-slate-900/60 rounded-[2rem] border border-sky-500/20 p-5 sm:p-6 flex flex-col justify-between gap-5">
+                            <div className="space-y-4">
+                                <div className="flex items-center justify-between gap-2">
+                                    <div>
+                                        <p className="text-[10px] font-black text-sky-400 uppercase tracking-[0.2em]">Game Collection Wallet</p>
+                                        <p className="text-xs text-slate-400 mt-0.5">Collections, 90% payouts &amp; reserves</p>
+                                    </div>
                                     <button
                                         type="button"
                                         onClick={() => setShowSecondBalance(prev => !prev)}
-                                        className="p-2.5 rounded-xl bg-slate-950/70 border border-white/10 text-slate-400 hover:text-amber-400 transition-colors"
+                                        className="min-w-[40px] min-h-[40px] flex items-center justify-center rounded-xl bg-slate-950/70 border border-white/10 text-slate-400 hover:text-sky-400 transition-colors"
                                         title={showSecondBalance ? 'Hide Balance' : 'Show Balance'}
                                     >
                                         {showSecondBalance ? Icons.eyeOff : Icons.eye}
                                     </button>
                                 </div>
-                                <div className="flex flex-wrap gap-x-6 gap-y-1 text-[10px] font-mono text-slate-400">
-                                    <span>Reserved (Open/Unsettled): <strong className="text-sky-400">PKR {reservedUnsettledPool.toLocaleString(undefined, { minimumFractionDigits: 2, maximumFractionDigits: 2 })}</strong></span>
-                                    <span>Carryover / Transferable: <strong className="text-emerald-400">PKR {carryoverPool.toLocaleString(undefined, { minimumFractionDigits: 2, maximumFractionDigits: 2 })}</strong></span>
-                                    <span>Main Admin Wallet: <strong className="text-white">PKR {(admin?.wallet ?? 0).toLocaleString(undefined, { minimumFractionDigits: 2, maximumFractionDigits: 2 })}</strong></span>
-                                    <span>Total Collection: <strong className="text-sky-300">PKR {totalCollectionToday.toLocaleString(undefined, { minimumFractionDigits: 2, maximumFractionDigits: 2 })}</strong></span>
+                                <p className="text-2xl sm:text-3xl font-black russo text-sky-400 tracking-tighter tabular-nums">
+                                    {showSecondBalance
+                                        ? `PKR ${secondWalletBalance.toLocaleString(undefined, { minimumFractionDigits: 2, maximumFractionDigits: 2 })}`
+                                        : 'PKR ••••••'}
+                                </p>
+                                <div className="border-t border-white/5 pt-3 space-y-2 font-mono text-xs tabular-nums">
+                                    <div className="flex items-center justify-between text-slate-400">
+                                        <span>Total Collections</span>
+                                        <strong className="text-white">PKR {totalCollectionToday.toLocaleString(undefined, { minimumFractionDigits: 2, maximumFractionDigits: 2 })}</strong>
+                                    </div>
+                                    <div className="flex items-center justify-between text-slate-400">
+                                        <span>Winner Payouts (90%)</span>
+                                        <strong className="text-emerald-400">PKR {(summary.totals.totalPayouts || 0).toLocaleString(undefined, { minimumFractionDigits: 2, maximumFractionDigits: 2 })}</strong>
+                                    </div>
+                                    <div className="flex items-center justify-between text-slate-400">
+                                        <span>Reserved (Open Games)</span>
+                                        <strong className="text-sky-300">PKR {reservedUnsettledPool.toLocaleString(undefined, { minimumFractionDigits: 2, maximumFractionDigits: 2 })}</strong>
+                                    </div>
+                                    <div className="flex items-center justify-between text-slate-400">
+                                        <span>Transferable Balance</span>
+                                        <strong className="text-emerald-300">PKR {transferableBalance.toLocaleString(undefined, { minimumFractionDigits: 2, maximumFractionDigits: 2 })}</strong>
+                                    </div>
                                 </div>
                             </div>
-
-                            <div className="flex flex-col sm:flex-row flex-wrap items-stretch sm:items-center gap-3">
+                            <div className="space-y-2.5 pt-2 border-t border-white/5">
                                 <form onSubmit={handleSecondWalletTransfer} className="flex items-center gap-2">
                                     <input
                                         type="number"
                                         step="0.01"
                                         min="0.01"
-                                        placeholder="Transfer PKR..."
+                                        placeholder="Amount PKR..."
                                         value={transferAmount}
                                         onChange={e => setTransferAmount(e.target.value)}
-                                        className="w-36 bg-slate-950/80 border border-white/10 rounded-xl px-4 py-3 text-xs text-white font-mono focus:outline-none focus:border-amber-500/50"
+                                        className="min-w-0 flex-1 bg-slate-950/80 border border-white/10 rounded-xl px-3 py-2.5 min-h-[44px] text-xs text-white font-mono focus:outline-none focus:border-sky-500/50"
                                     />
                                     <button
                                         type="button"
                                         onClick={() => setTransferAmount(String(transferableBalance))}
-                                        className="px-3 py-3 rounded-xl bg-slate-800 hover:bg-slate-700 text-slate-300 text-[10px] font-black uppercase tracking-widest transition-colors"
+                                        className="min-h-[44px] px-3 py-2.5 rounded-xl bg-slate-800 hover:bg-slate-700 text-slate-300 text-[10px] font-black uppercase tracking-widest transition-colors shrink-0"
                                     >
                                         Max
                                     </button>
                                     <button
                                         type="submit"
                                         disabled={isTransferring || transferableBalance <= 0}
-                                        className="px-5 py-3 rounded-xl bg-amber-500 hover:bg-amber-400 disabled:opacity-40 text-slate-950 text-[10px] font-black uppercase tracking-widest transition-all"
+                                        className="min-h-[44px] px-3.5 py-2.5 rounded-xl bg-sky-500 hover:bg-sky-400 disabled:opacity-40 text-slate-950 text-[10px] font-black uppercase tracking-widest transition-all whitespace-nowrap shrink-0"
                                     >
-                                        {isTransferring ? 'Moving...' : 'To Main Wallet'}
+                                        {isTransferring ? 'Moving...' : 'To Main'}
                                     </button>
                                 </form>
-                                <button
-                                    type="button"
-                                    onClick={() => setViewingLedger({ id: admin?.id || 'Guru', name: admin?.name || 'Main Admin', type: 'admin', ledger: admin?.ledger || [] })}
-                                    className="px-4 py-3 rounded-xl bg-slate-950/80 border border-white/10 hover:border-white/30 text-white text-[10px] font-black uppercase tracking-widest transition-all"
-                                >
-                                    Main Ledger
-                                </button>
-                                <button
-                                    type="button"
-                                    onClick={() => setActiveTab('secondWallet')}
-                                    className="px-5 py-3 rounded-xl bg-slate-950/80 border border-amber-500/30 hover:border-amber-400 text-amber-400 text-[10px] font-black uppercase tracking-widest transition-all"
-                                >
-                                    Reports &amp; Ledger
-                                </button>
+                                <div className="flex items-center gap-2">
+                                    <button
+                                        type="button"
+                                        onClick={() => setIsSecondLedgerOpen(true)}
+                                        className="flex-1 min-h-[44px] px-3 py-2 rounded-xl bg-slate-950/80 border border-sky-500/30 hover:border-sky-400 text-sky-400 text-[10px] font-black uppercase tracking-widest transition-all"
+                                    >
+                                        Game Ledger
+                                    </button>
+                                    <button
+                                        type="button"
+                                        onClick={() => { setActiveTab('secondWallet'); setSecondReportSubTab('collections'); }}
+                                        className="min-h-[44px] px-3 py-2 rounded-xl bg-slate-950/80 border border-white/10 hover:border-white/30 text-slate-300 text-[10px] font-black uppercase tracking-widest transition-all"
+                                    >
+                                        Reports
+                                    </button>
+                                </div>
+                                {transferStatus && (
+                                    <p className={`text-xs font-bold ${transferStatus.type === 'success' ? 'text-emerald-400' : 'text-red-400'}`}>
+                                        {transferStatus.message}
+                                    </p>
+                                )}
                             </div>
                         </div>
-                        {transferStatus && (
-                            <p className={`mt-4 text-xs font-bold ${transferStatus.type === 'success' ? 'text-emerald-400' : 'text-red-400'}`}>
-                                {transferStatus.message}
-                            </p>
-                        )}
+
+                        {/* 3. COMMISSION WALLET */}
+                        <div className="bg-slate-900/60 rounded-[2rem] border border-amber-500/20 p-5 sm:p-6 flex flex-col justify-between gap-5">
+                            <div className="space-y-4">
+                                <div className="flex items-center justify-between gap-2">
+                                    <div>
+                                        <p className="text-[10px] font-black text-amber-400 uppercase tracking-[0.2em]">Commission Wallet</p>
+                                        <p className="text-xs text-slate-400 mt-0.5">10% platform commission earned</p>
+                                    </div>
+                                    <button
+                                        type="button"
+                                        onClick={() => setShowCommissionBalance(prev => !prev)}
+                                        className="min-w-[40px] min-h-[40px] flex items-center justify-center rounded-xl bg-slate-950/70 border border-white/10 text-slate-400 hover:text-amber-400 transition-colors"
+                                        title={showCommissionBalance ? 'Hide Balance' : 'Show Balance'}
+                                    >
+                                        {showCommissionBalance ? Icons.eyeOff : Icons.eye}
+                                    </button>
+                                </div>
+                                <p className="text-2xl sm:text-3xl font-black russo text-amber-400 tracking-tighter tabular-nums">
+                                    {showCommissionBalance
+                                        ? `PKR ${commissionWalletBalance.toLocaleString(undefined, { minimumFractionDigits: 2, maximumFractionDigits: 2 })}`
+                                        : 'PKR ••••••'}
+                                </p>
+                                <div className="border-t border-white/5 pt-3 space-y-2 font-mono text-xs tabular-nums">
+                                    <div className="flex items-center justify-between text-slate-400">
+                                        <span>Available Commission</span>
+                                        <strong className="text-amber-400">PKR {commissionWalletBalance.toLocaleString(undefined, { minimumFractionDigits: 2, maximumFractionDigits: 2 })}</strong>
+                                    </div>
+                                    <div className="flex items-center justify-between text-slate-400">
+                                        <span>Cycle 10% Earned</span>
+                                        <strong className="text-white">PKR {(summary.totals.totalCommissions || 0).toLocaleString(undefined, { minimumFractionDigits: 2, maximumFractionDigits: 2 })}</strong>
+                                    </div>
+                                    <div className="flex items-center justify-between text-slate-400">
+                                        <span>Transferred to Main</span>
+                                        <strong className="text-emerald-400">PKR {Number(totalCommissionTransferred).toLocaleString(undefined, { minimumFractionDigits: 2, maximumFractionDigits: 2 })}</strong>
+                                    </div>
+                                </div>
+                            </div>
+                            <div className="space-y-2.5 pt-2 border-t border-white/5">
+                                <form onSubmit={handleCommissionWalletTransfer} className="flex items-center gap-2">
+                                    <input
+                                        type="number"
+                                        step="0.01"
+                                        min="0.01"
+                                        placeholder="Amount PKR..."
+                                        value={commissionTransferAmount}
+                                        onChange={e => setCommissionTransferAmount(e.target.value)}
+                                        className="min-w-0 flex-1 bg-slate-950/80 border border-white/10 rounded-xl px-3 py-2.5 min-h-[44px] text-xs text-white font-mono focus:outline-none focus:border-amber-500/50"
+                                    />
+                                    <button
+                                        type="button"
+                                        onClick={() => setCommissionTransferAmount(String(commissionWalletBalance))}
+                                        className="min-h-[44px] px-3 py-2.5 rounded-xl bg-slate-800 hover:bg-slate-700 text-slate-300 text-[10px] font-black uppercase tracking-widest transition-colors shrink-0"
+                                    >
+                                        Max
+                                    </button>
+                                    <button
+                                        type="submit"
+                                        disabled={isTransferringCommission || commissionWalletBalance <= 0}
+                                        className="min-h-[44px] px-3.5 py-2.5 rounded-xl bg-amber-500 hover:bg-amber-400 disabled:opacity-40 text-slate-950 text-[10px] font-black uppercase tracking-widest transition-all whitespace-nowrap shrink-0"
+                                    >
+                                        {isTransferringCommission ? 'Moving...' : 'To Main'}
+                                    </button>
+                                </form>
+                                <div className="flex items-center gap-2">
+                                    <button
+                                        type="button"
+                                        onClick={() => setIsCommissionLedgerOpen(true)}
+                                        className="flex-1 min-h-[44px] px-3 py-2 rounded-xl bg-slate-950/80 border border-amber-500/30 hover:border-amber-400 text-amber-400 text-[10px] font-black uppercase tracking-widest transition-all"
+                                    >
+                                        Commission Ledger
+                                    </button>
+                                    <button
+                                        type="button"
+                                        onClick={() => { setActiveTab('secondWallet'); setSecondReportSubTab('commissions'); }}
+                                        className="min-h-[44px] px-3 py-2 rounded-xl bg-slate-950/80 border border-white/10 hover:border-white/30 text-slate-300 text-[10px] font-black uppercase tracking-widest transition-all"
+                                    >
+                                        Reports
+                                    </button>
+                                </div>
+                                {commissionTransferStatus && (
+                                    <p className={`text-xs font-bold ${commissionTransferStatus.type === 'success' ? 'text-emerald-400' : 'text-red-400'}`}>
+                                        {commissionTransferStatus.message}
+                                    </p>
+                                )}
+                            </div>
+                        </div>
                     </div>
 
                     <div className="bg-slate-900/40 rounded-[2rem] sm:rounded-[2.5rem] border border-white/5 overflow-hidden">
@@ -1001,68 +1177,122 @@ const AdminPanel: React.FC<any> = ({
                     </div>
 
                     <div className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-4 gap-6">
-                        <StatCard title="2nd Wallet Balance" value={`PKR ${secondWalletBalance.toLocaleString()}`} color="text-amber-400" icon={Icons.wallet} />
+                        <StatCard title="Game Collection Wallet" value={`PKR ${secondWalletBalance.toLocaleString()}`} color="text-sky-400" icon={Icons.wallet} />
+                        <StatCard title="Commission Wallet (10%)" value={`PKR ${commissionWalletBalance.toLocaleString()}`} color="text-amber-400" icon={Icons.star} />
                         <StatCard title={secondWalletDate ? `Collected (${secondWalletDate})` : "Cycle Collected (Settled)"} value={`PKR ${(secondWalletReport?.totals.totalCollected ?? 0).toLocaleString()}`} color="text-white" icon={Icons.chartBar} />
-                        <StatCard title={secondWalletDate ? `10% Comm (${secondWalletDate})` : "Cycle 10% Commission"} value={`PKR ${(secondWalletReport?.totals.totalCommission ?? 0).toLocaleString()}`} color="text-amber-500" icon={Icons.star} />
                         <StatCard title={secondWalletDate ? `90% Payouts (${secondWalletDate})` : "Cycle 90% Payouts"} value={`PKR ${(secondWalletReport?.totals.totalPaidOut ?? 0).toLocaleString()}`} color="text-emerald-400" icon={Icons.checkCircle} />
                     </div>
 
-                    {/* Transfer & Safeguard Strip */}
-                    <div className="bg-slate-900/60 border border-amber-500/20 rounded-[2rem] p-6 flex flex-col lg:flex-row lg:items-center justify-between gap-6">
-                        <div className="space-y-1">
-                            <p className="text-[10px] font-black text-amber-400 uppercase tracking-widest">Game Collection &amp; Commission Wallet Controls</p>
-                            <div className="flex flex-wrap gap-x-6 gap-y-1 text-xs font-mono text-slate-300">
-                                <span>Reserved for Active Games: <strong className="text-sky-400">PKR {reservedUnsettledPool.toLocaleString()}</strong></span>
-                                <span>Carryover / Transferable Pool: <strong className="text-emerald-400">PKR {carryoverPool.toLocaleString()}</strong></span>
-                                <span>Unclaimed (No Winners): <strong className="text-purple-400">PKR {(secondWalletReport?.totals.totalUnclaimedRetained ?? 0).toLocaleString()}</strong></span>
-                                {(secondWalletReport?.totals.totalCarryoverUsed ?? 0) > 0 && (
-                                    <span>Carryover Used: <strong className="text-amber-300">PKR {(secondWalletReport?.totals.totalCarryoverUsed ?? 0).toLocaleString()}</strong></span>
-                                )}
-                                {(secondWalletReport?.totals.totalRefunded ?? 0) > 0 && (
-                                    <span>No-Result Refunded: <strong className="text-sky-300">PKR {(secondWalletReport?.totals.totalRefunded ?? 0).toLocaleString()}</strong></span>
-                                )}
+                    {/* Two Independent Wallet Control Strips */}
+                    <div className="grid grid-cols-1 xl:grid-cols-2 gap-6">
+                        {/* Game Collection Wallet Controls */}
+                        <div className="bg-slate-900/60 border border-sky-500/20 rounded-[2rem] p-5 sm:p-6 flex flex-col justify-between gap-4">
+                            <div className="space-y-1.5">
+                                <p className="text-[10px] font-black text-sky-400 uppercase tracking-widest">Game Collection Wallet Controls</p>
+                                <div className="flex flex-wrap gap-x-5 gap-y-1 text-xs font-mono text-slate-300 tabular-nums">
+                                    <span>Reserved (Open): <strong className="text-sky-400">PKR {reservedUnsettledPool.toLocaleString()}</strong></span>
+                                    <span>Transferable: <strong className="text-emerald-400">PKR {carryoverPool.toLocaleString()}</strong></span>
+                                    <span>Unclaimed: <strong className="text-purple-400">PKR {(secondWalletReport?.totals.totalUnclaimedRetained ?? 0).toLocaleString()}</strong></span>
+                                    {(secondWalletReport?.totals.totalCarryoverUsed ?? 0) > 0 && (
+                                        <span>Carryover Used: <strong className="text-amber-300">PKR {(secondWalletReport?.totals.totalCarryoverUsed ?? 0).toLocaleString()}</strong></span>
+                                    )}
+                                    {(secondWalletReport?.totals.totalRefunded ?? 0) > 0 && (
+                                        <span>Refunded: <strong className="text-sky-300">PKR {(secondWalletReport?.totals.totalRefunded ?? 0).toLocaleString()}</strong></span>
+                                    )}
+                                </div>
                             </div>
-                        </div>
-                        <div className="flex flex-wrap items-center gap-3">
-                            <form onSubmit={handleSecondWalletTransfer} className="flex items-center gap-2">
-                                <input
-                                    type="number"
-                                    step="0.01"
-                                    min="0.01"
-                                    placeholder="Transfer PKR..."
-                                    value={transferAmount}
-                                    onChange={e => setTransferAmount(e.target.value)}
-                                    className="w-36 bg-slate-950 border border-white/10 rounded-xl px-4 py-2.5 text-xs text-white font-mono focus:outline-none focus:border-amber-500/50"
-                                />
+                            <div className="flex flex-wrap items-center gap-2.5">
+                                <form onSubmit={handleSecondWalletTransfer} className="flex flex-1 min-w-[240px] items-center gap-2">
+                                    <input
+                                        type="number"
+                                        step="0.01"
+                                        min="0.01"
+                                        placeholder="Transfer PKR..."
+                                        value={transferAmount}
+                                        onChange={e => setTransferAmount(e.target.value)}
+                                        className="min-w-0 flex-1 bg-slate-950 border border-white/10 rounded-xl px-3.5 py-2.5 min-h-[44px] text-xs text-white font-mono focus:outline-none focus:border-sky-500/50"
+                                    />
+                                    <button
+                                        type="button"
+                                        onClick={() => setTransferAmount(String(transferableBalance))}
+                                        className="min-h-[44px] px-3 py-2.5 rounded-xl bg-slate-800 hover:bg-slate-700 text-slate-300 text-[10px] font-black uppercase tracking-widest"
+                                    >
+                                        Max
+                                    </button>
+                                    <button
+                                        type="submit"
+                                        disabled={isTransferring || transferableBalance <= 0}
+                                        className="min-h-[44px] px-4 py-2.5 rounded-xl bg-sky-500 hover:bg-sky-400 disabled:opacity-40 text-slate-950 text-[10px] font-black uppercase tracking-widest whitespace-nowrap"
+                                    >
+                                        {isTransferring ? 'Moving...' : 'Transfer to Main'}
+                                    </button>
+                                </form>
                                 <button
                                     type="button"
-                                    onClick={() => setTransferAmount(String(transferableBalance))}
-                                    className="px-3 py-2.5 rounded-xl bg-slate-800 hover:bg-slate-700 text-slate-300 text-[10px] font-black uppercase tracking-widest"
+                                    onClick={() => setIsSecondLedgerOpen(true)}
+                                    className="min-h-[44px] px-4 py-2.5 rounded-xl bg-slate-950 border border-white/10 hover:border-sky-400 text-sky-400 text-[10px] font-black uppercase tracking-widest"
                                 >
-                                    Max
+                                    Quick Ledger Modal
                                 </button>
+                            </div>
+                            {transferStatus && (
+                                <p className={`text-xs font-bold ${transferStatus.type === 'success' ? 'text-emerald-400' : 'text-red-400'}`}>
+                                    {transferStatus.message}
+                                </p>
+                            )}
+                        </div>
+
+                        {/* Commission Wallet Controls */}
+                        <div className="bg-slate-900/60 border border-amber-500/20 rounded-[2rem] p-5 sm:p-6 flex flex-col justify-between gap-4">
+                            <div className="space-y-1.5">
+                                <p className="text-[10px] font-black text-amber-400 uppercase tracking-widest">Commission Wallet Controls (10%)</p>
+                                <div className="flex flex-wrap gap-x-5 gap-y-1 text-xs font-mono text-slate-300 tabular-nums">
+                                    <span>Available Balance: <strong className="text-amber-400">PKR {commissionWalletBalance.toLocaleString()}</strong></span>
+                                    <span>Cycle Earned: <strong className="text-white">PKR {(secondWalletReport?.totals.totalCommission ?? 0).toLocaleString()}</strong></span>
+                                    <span>Transferred to Main: <strong className="text-emerald-400">PKR {(secondWalletReport?.totals.totalCommissionTransferred ?? 0).toLocaleString()}</strong></span>
+                                </div>
+                            </div>
+                            <div className="flex flex-wrap items-center gap-2.5">
+                                <form onSubmit={handleCommissionWalletTransfer} className="flex flex-1 min-w-[240px] items-center gap-2">
+                                    <input
+                                        type="number"
+                                        step="0.01"
+                                        min="0.01"
+                                        placeholder="Transfer PKR..."
+                                        value={commissionTransferAmount}
+                                        onChange={e => setCommissionTransferAmount(e.target.value)}
+                                        className="min-w-0 flex-1 bg-slate-950 border border-white/10 rounded-xl px-3.5 py-2.5 min-h-[44px] text-xs text-white font-mono focus:outline-none focus:border-amber-500/50"
+                                    />
+                                    <button
+                                        type="button"
+                                        onClick={() => setCommissionTransferAmount(String(commissionWalletBalance))}
+                                        className="min-h-[44px] px-3 py-2.5 rounded-xl bg-slate-800 hover:bg-slate-700 text-slate-300 text-[10px] font-black uppercase tracking-widest"
+                                    >
+                                        Max
+                                    </button>
+                                    <button
+                                        type="submit"
+                                        disabled={isTransferringCommission || commissionWalletBalance <= 0}
+                                        className="min-h-[44px] px-4 py-2.5 rounded-xl bg-amber-500 hover:bg-amber-400 disabled:opacity-40 text-slate-950 text-[10px] font-black uppercase tracking-widest whitespace-nowrap"
+                                    >
+                                        {isTransferringCommission ? 'Moving...' : 'Transfer to Main'}
+                                    </button>
+                                </form>
                                 <button
-                                    type="submit"
-                                    disabled={isTransferring || transferableBalance <= 0}
-                                    className="px-5 py-2.5 rounded-xl bg-amber-500 hover:bg-amber-400 disabled:opacity-40 text-slate-950 text-[10px] font-black uppercase tracking-widest"
+                                    type="button"
+                                    onClick={() => setIsCommissionLedgerOpen(true)}
+                                    className="min-h-[44px] px-4 py-2.5 rounded-xl bg-slate-950 border border-white/10 hover:border-amber-400 text-amber-400 text-[10px] font-black uppercase tracking-widest"
                                 >
-                                    {isTransferring ? 'Moving...' : 'Transfer to Main'}
+                                    Commission Ledger
                                 </button>
-                            </form>
-                            <button
-                                type="button"
-                                onClick={() => setIsSecondLedgerOpen(true)}
-                                className="px-4 py-2.5 rounded-xl bg-slate-950 border border-white/10 hover:border-amber-400 text-amber-400 text-[10px] font-black uppercase tracking-widest"
-                            >
-                                Quick Ledger Modal
-                            </button>
+                            </div>
+                            {commissionTransferStatus && (
+                                <p className={`text-xs font-bold ${commissionTransferStatus.type === 'success' ? 'text-emerald-400' : 'text-red-400'}`}>
+                                    {commissionTransferStatus.message}
+                                </p>
+                            )}
                         </div>
                     </div>
-                    {transferStatus && (
-                        <div className={`p-4 rounded-2xl border text-xs font-bold ${transferStatus.type === 'success' ? 'bg-emerald-500/10 border-emerald-500/30 text-emerald-400' : 'bg-red-500/10 border-red-500/30 text-red-400'}`}>
-                            {transferStatus.message}
-                        </div>
-                    )}
 
                     {/* Report Sub-tabs & Filter */}
                     <div className="flex flex-col sm:flex-row justify-between items-stretch sm:items-center gap-4">
@@ -1226,45 +1456,90 @@ const AdminPanel: React.FC<any> = ({
                         </div>
                     )}
 
-                    {/* 2. COMMISSION REPORT */}
+                    {/* 2. COMMISSION REPORT & COMMISSION WALLET HISTORY */}
                     {secondReportSubTab === 'commissions' && (
-                        <div className="bg-slate-900/40 rounded-[2.5rem] border border-white/5 overflow-hidden">
-                            <div className="p-6 sm:p-8 border-b border-white/5 flex justify-between items-center">
-                                <h3 className="text-sm font-black text-amber-400 uppercase tracking-widest">10% Platform Commission Report</h3>
-                                <span className="text-xs font-mono text-amber-400 font-bold">
-                                    Total Retained: PKR {filteredSettlements.reduce((sum, s) => sum + s.commissionAmount, 0).toLocaleString()}
-                                </span>
-                            </div>
-                            <div className="overflow-x-auto no-scrollbar">
-                                <table className="w-full text-left">
-                                    <thead className="bg-white/5">
-                                        <tr>
-                                            <th className="p-5 text-[9px] font-black text-slate-500 uppercase tracking-widest">Settled At</th>
-                                            <th className="p-5 text-[9px] font-black text-slate-500 uppercase tracking-widest">Game</th>
-                                            <th className="p-5 text-[9px] font-black text-slate-500 uppercase tracking-widest">Result #</th>
-                                            <th className="p-5 text-[9px] font-black text-slate-500 uppercase tracking-widest text-right">Eligible Pool</th>
-                                            <th className="p-5 text-[9px] font-black text-slate-500 uppercase tracking-widest text-right">Rate</th>
-                                            <th className="p-5 text-[9px] font-black text-slate-500 uppercase tracking-widest text-right">Commission Retained</th>
-                                            <th className="p-5 text-[9px] font-black text-slate-500 uppercase tracking-widest">Verified By</th>
-                                        </tr>
-                                    </thead>
-                                    <tbody className="divide-y divide-white/5 font-mono text-xs">
-                                        {filteredSettlements.map((s: GameSettlement) => (
-                                            <tr key={s.id} className="hover:bg-white/[0.02]">
-                                                <td className="p-5 text-slate-400 whitespace-nowrap">{new Date(s.settledAt).toLocaleString()}</td>
-                                                <td className="p-5 text-white font-black uppercase">{s.gameName}</td>
-                                                <td className="p-5 text-amber-400 font-bold">{s.winningNumber}</td>
-                                                <td className="p-5 text-right text-slate-300">PKR {s.totalCollection.toLocaleString()}</td>
-                                                <td className="p-5 text-right text-slate-400">{Math.round(s.commissionRate * 100)}%</td>
-                                                <td className="p-5 text-right font-black text-amber-400">PKR {s.commissionAmount.toLocaleString()}</td>
-                                                <td className="p-5 text-slate-400 uppercase">{s.verifiedBy || 'Guru'}</td>
+                        <div className="space-y-8">
+                            <div className="bg-slate-900/40 rounded-[2.5rem] border border-white/5 overflow-hidden">
+                                <div className="p-6 sm:p-8 border-b border-white/5 flex flex-wrap justify-between items-center gap-3">
+                                    <h3 className="text-sm font-black text-amber-400 uppercase tracking-widest">10% Platform Commission Report</h3>
+                                    <div className="flex flex-wrap items-center gap-4 text-xs font-mono tabular-nums">
+                                        <span className="text-slate-300">Wallet Balance: <strong className="text-amber-400">PKR {commissionWalletBalance.toLocaleString()}</strong></span>
+                                        <span className="text-amber-400 font-bold">
+                                            Cycle Earned: PKR {filteredSettlements.reduce((sum, s) => sum + s.commissionAmount, 0).toLocaleString()}
+                                        </span>
+                                    </div>
+                                </div>
+                                <div className="overflow-x-auto no-scrollbar">
+                                    <table className="w-full text-left">
+                                        <thead className="bg-white/5">
+                                            <tr>
+                                                <th className="p-5 text-[9px] font-black text-slate-500 uppercase tracking-widest">Settled At</th>
+                                                <th className="p-5 text-[9px] font-black text-slate-500 uppercase tracking-widest">Game</th>
+                                                <th className="p-5 text-[9px] font-black text-slate-500 uppercase tracking-widest">Result #</th>
+                                                <th className="p-5 text-[9px] font-black text-slate-500 uppercase tracking-widest text-right">Eligible Pool</th>
+                                                <th className="p-5 text-[9px] font-black text-slate-500 uppercase tracking-widest text-right">Rate</th>
+                                                <th className="p-5 text-[9px] font-black text-slate-500 uppercase tracking-widest text-right">Commission Earned</th>
+                                                <th className="p-5 text-[9px] font-black text-slate-500 uppercase tracking-widest">Verified By</th>
                                             </tr>
-                                        ))}
-                                        {filteredSettlements.length === 0 && (
-                                            <tr><td colSpan={7} className="p-16 text-center text-slate-600 uppercase tracking-widest">No commission records yet</td></tr>
-                                        )}
-                                    </tbody>
-                                </table>
+                                        </thead>
+                                        <tbody className="divide-y divide-white/5 font-mono text-xs tabular-nums">
+                                            {filteredSettlements.map((s: GameSettlement) => (
+                                                <tr key={s.id} className="hover:bg-white/[0.02]">
+                                                    <td className="p-5 text-slate-400 whitespace-nowrap">{new Date(s.settledAt).toLocaleString()}</td>
+                                                    <td className="p-5 text-white font-black uppercase">{s.gameName}</td>
+                                                    <td className="p-5 text-amber-400 font-bold">{s.winningNumber}</td>
+                                                    <td className="p-5 text-right text-slate-300">PKR {s.totalCollection.toLocaleString()}</td>
+                                                    <td className="p-5 text-right text-slate-400">{Math.round(s.commissionRate * 100)}%</td>
+                                                    <td className="p-5 text-right font-black text-amber-400">PKR {s.commissionAmount.toLocaleString()}</td>
+                                                    <td className="p-5 text-slate-400 uppercase">{s.verifiedBy || 'Guru'}</td>
+                                                </tr>
+                                            ))}
+                                            {filteredSettlements.length === 0 && (
+                                                <tr><td colSpan={7} className="p-16 text-center text-slate-600 uppercase tracking-widest">No commission records yet</td></tr>
+                                            )}
+                                        </tbody>
+                                    </table>
+                                </div>
+                            </div>
+
+                            <div className="bg-slate-900/40 rounded-[2.5rem] border border-amber-500/20 overflow-hidden">
+                                <div className="p-6 sm:p-8 border-b border-white/5 flex justify-between items-center gap-3">
+                                    <h3 className="text-sm font-black text-white uppercase tracking-widest">Commission Wallet Transaction History</h3>
+                                    <span className="text-xs font-mono text-amber-400 tabular-nums">
+                                        {(secondWalletReport?.commissionTransactions || []).length} record(s)
+                                    </span>
+                                </div>
+                                <div className="overflow-x-auto no-scrollbar">
+                                    <table className="w-full text-left font-mono text-[11px] tabular-nums">
+                                        <thead className="bg-white/5">
+                                            <tr>
+                                                <th className="p-5 text-[9px] font-black text-slate-500 uppercase tracking-widest">Timestamp</th>
+                                                <th className="p-5 text-[9px] font-black text-slate-500 uppercase tracking-widest">Type</th>
+                                                <th className="p-5 text-[9px] font-black text-slate-500 uppercase tracking-widest">Description</th>
+                                                <th className="p-5 text-[9px] font-black text-slate-500 uppercase tracking-widest text-right">Debit</th>
+                                                <th className="p-5 text-[9px] font-black text-slate-500 uppercase tracking-widest text-right">Credit</th>
+                                                <th className="p-5 text-[9px] font-black text-slate-500 uppercase tracking-widest text-right">Balance</th>
+                                            </tr>
+                                        </thead>
+                                        <tbody className="divide-y divide-white/5">
+                                            {(secondWalletReport?.commissionTransactions || [])
+                                                .filter((tx: CommissionWalletTransaction) => reportGameFilter === 'ALL' || !tx.gameName || tx.gameName === reportGameFilter)
+                                                .map((tx: CommissionWalletTransaction) => (
+                                                <tr key={tx.id} className="hover:bg-white/[0.02]">
+                                                    <td className="p-5 text-slate-400 whitespace-nowrap">{new Date(tx.timestamp).toLocaleString()}</td>
+                                                    <td className="p-5 text-amber-400 font-bold uppercase">{tx.txType.replace(/_/g, ' ')}</td>
+                                                    <td className="p-5 text-slate-300">{tx.description}</td>
+                                                    <td className="p-5 text-right text-red-400">{tx.debit > 0 ? `-${Number(tx.debit).toFixed(2)}` : '-'}</td>
+                                                    <td className="p-5 text-right text-emerald-400">{tx.credit > 0 ? `+${Number(tx.credit).toFixed(2)}` : '-'}</td>
+                                                    <td className="p-5 text-right font-bold text-amber-400">PKR {Number(tx.balance).toFixed(2)}</td>
+                                                </tr>
+                                            ))}
+                                            {(secondWalletReport?.commissionTransactions || []).length === 0 && (
+                                                <tr><td colSpan={6} className="p-16 text-center text-slate-600 uppercase tracking-widest">No commission wallet transactions yet</td></tr>
+                                            )}
+                                        </tbody>
+                                    </table>
+                                </div>
                             </div>
                         </div>
                     )}
@@ -1315,11 +1590,11 @@ const AdminPanel: React.FC<any> = ({
                         </div>
                     )}
 
-                    {/* 4. COMPLETE SECOND WALLET TRANSACTION HISTORY */}
+                    {/* 4. COMPLETE GAME COLLECTION WALLET TRANSACTION HISTORY */}
                     {secondReportSubTab === 'transactions' && (
                         <div className="bg-slate-900/40 rounded-[2.5rem] border border-white/5 overflow-hidden">
                             <div className="p-6 sm:p-8 border-b border-white/5">
-                                <h3 className="text-sm font-black text-white uppercase tracking-widest">Second Wallet Complete Transaction History</h3>
+                                <h3 className="text-sm font-black text-white uppercase tracking-widest">Game Collection Wallet Transaction History</h3>
                             </div>
                             <div className="overflow-x-auto no-scrollbar">
                                 <table className="w-full text-left font-mono text-[11px]">
@@ -1760,15 +2035,15 @@ const AdminPanel: React.FC<any> = ({
                                 <p className="text-lg sm:text-xl font-black russo text-emerald-400 tabular-nums">PKR {totalPrizeWon.toLocaleString()}</p>
                                 <p className="text-[10px] font-mono text-slate-400 mt-0.5 tabular-nums">{monitorWinnerRows.length} user(s) · {filteredMonitorPayouts.length} win(s)</p>
                             </div>
-                            <div className="bg-slate-900/60 border border-white/5 rounded-2xl p-4">
-                                <p className="text-[9px] font-black text-slate-500 uppercase tracking-widest mb-1">House 10% Comm</p>
-                                <p className="text-lg sm:text-xl font-black russo text-amber-400 tabular-nums">PKR {Number(totalHouseComm || 0).toLocaleString()}</p>
-                                <p className="text-[10px] font-mono text-slate-400 mt-0.5">Pool deduction</p>
+                            <div className="bg-slate-900/60 border border-amber-500/20 rounded-2xl p-4">
+                                <p className="text-[9px] font-black text-amber-400 uppercase tracking-widest mb-1">Commission Wallet</p>
+                                <p className="text-lg sm:text-xl font-black russo text-amber-400 tabular-nums">PKR {Number(mSw?.commissionWalletBalance ?? commissionWalletBalance).toLocaleString()}</p>
+                                <p className="text-[10px] font-mono text-slate-400 mt-0.5 tabular-nums">Cycle 10%: PKR {Number(totalHouseComm || 0).toLocaleString()}</p>
                             </div>
-                            <div className="bg-slate-900/60 border border-white/5 rounded-2xl p-4">
-                                <p className="text-[9px] font-black text-slate-500 uppercase tracking-widest mb-1">2nd Wallet Pool</p>
+                            <div className="bg-slate-900/60 border border-sky-500/20 rounded-2xl p-4">
+                                <p className="text-[9px] font-black text-sky-400 uppercase tracking-widest mb-1">Game Wallet Pool</p>
                                 <p className="text-lg sm:text-xl font-black russo text-sky-400 tabular-nums">PKR {Number(mSw?.secondWalletBalance ?? secondWalletBalance).toLocaleString()}</p>
-                                <p className="text-[10px] font-mono text-slate-400 mt-0.5 tabular-nums">Carryover: PKR {Number(mSw?.carryoverPool ?? carryoverPool).toLocaleString()}</p>
+                                <p className="text-[10px] font-mono text-slate-400 mt-0.5 tabular-nums">Transferable: PKR {Number(mSw?.carryoverPool ?? carryoverPool).toLocaleString()}</p>
                             </div>
                             <div className="bg-slate-900/60 border border-white/5 rounded-2xl p-4">
                                 <p className="text-[9px] font-black text-slate-500 uppercase tracking-widest mb-1">D / U Commissions</p>
@@ -1777,7 +2052,7 @@ const AdminPanel: React.FC<any> = ({
                             </div>
                             <div className="bg-slate-900/60 border border-white/5 rounded-2xl p-4">
                                 <p className="text-[9px] font-black text-slate-500 uppercase tracking-widest mb-1">Main Admin Wallet</p>
-                                <p className="text-lg sm:text-xl font-black russo text-white tabular-nums">PKR {(admin?.wallet ?? 0).toLocaleString()}</p>
+                                <p className="text-lg sm:text-xl font-black russo text-white tabular-nums">PKR {Number(mainAdminWalletBalance).toLocaleString()}</p>
                                 <p className="text-[10px] font-mono text-slate-400 mt-0.5">{dealers.length} dealers · {users.length} users</p>
                             </div>
                         </div>
@@ -2888,14 +3163,18 @@ const AdminPanel: React.FC<any> = ({
             >
                 <div className="space-y-4">
                     {viewingLedger?.type === 'admin' && (
-                        <div className="bg-slate-950/80 border border-white/10 rounded-2xl p-4 flex flex-wrap items-center justify-between gap-4 font-mono text-xs tabular-nums">
+                        <div className="bg-slate-950/80 border border-white/10 rounded-2xl p-4 grid grid-cols-1 sm:grid-cols-3 gap-4 font-mono text-xs tabular-nums">
                             <div>
-                                <span className="text-[9px] font-black text-slate-500 uppercase tracking-widest block">Main Wallet Balance</span>
-                                <strong className="text-white text-base">PKR {(admin?.wallet ?? 0).toLocaleString(undefined, { minimumFractionDigits: 2, maximumFractionDigits: 2 })}</strong>
+                                <span className="text-[9px] font-black text-slate-500 uppercase tracking-widest block">Main Admin Wallet</span>
+                                <strong className="text-white text-base">PKR {Number(mainAdminWalletBalance).toLocaleString(undefined, { minimumFractionDigits: 2, maximumFractionDigits: 2 })}</strong>
+                            </div>
+                            <div>
+                                <span className="text-[9px] font-black text-sky-400 uppercase tracking-widest block">Game Collection Wallet</span>
+                                <strong className="text-sky-300 text-base">PKR {Number(secondWalletBalance).toLocaleString(undefined, { minimumFractionDigits: 2, maximumFractionDigits: 2 })}</strong>
                             </div>
                             <div className="sm:text-right">
-                                <span className="text-[9px] font-black text-sky-400 uppercase tracking-widest block">Total Collection (Total Played)</span>
-                                <strong className="text-sky-300 text-base">PKR {totalCollectionToday.toLocaleString(undefined, { minimumFractionDigits: 2, maximumFractionDigits: 2 })}</strong>
+                                <span className="text-[9px] font-black text-amber-400 uppercase tracking-widest block">Commission Wallet</span>
+                                <strong className="text-amber-300 text-base">PKR {Number(commissionWalletBalance).toLocaleString(undefined, { minimumFractionDigits: 2, maximumFractionDigits: 2 })}</strong>
                             </div>
                         </div>
                     )}
@@ -3022,7 +3301,7 @@ const AdminPanel: React.FC<any> = ({
                 </div>
             </Modal>
 
-            <Modal isOpen={isSecondLedgerOpen} onClose={() => setIsSecondLedgerOpen(false)} title="Second Wallet Transaction Ledger" size="xl" themeColor="amber">
+            <Modal isOpen={isSecondLedgerOpen} onClose={() => setIsSecondLedgerOpen(false)} title="Game Collection Wallet Ledger" size="xl" themeColor="amber">
                 <div className="space-y-4">
                     <div className="bg-slate-950/60 border border-white/10 rounded-2xl px-3 py-2.5 sm:p-4 space-y-2">
                         <div className="flex flex-nowrap items-center justify-between gap-2">
@@ -3039,8 +3318,8 @@ const AdminPanel: React.FC<any> = ({
                                     max={getTodayDateString()}
                                     value={secondWalletDate}
                                     onChange={e => setSecondWalletDate(e.target.value)}
-                                    className="w-[132px] sm:w-auto bg-slate-900 border border-white/10 rounded-xl px-2.5 sm:px-3 py-2 text-[11px] sm:text-xs text-white focus:outline-none focus:border-amber-500/50"
-                                    aria-label="Filter second wallet ledger by date"
+                                    className="w-[132px] sm:w-auto bg-slate-900 border border-white/10 rounded-xl px-2.5 sm:px-3 py-2 text-[11px] sm:text-xs text-white focus:outline-none focus:border-sky-500/50"
+                                    aria-label="Filter game collection wallet ledger by date"
                                 />
                                 {secondWalletDate && (
                                     <button
@@ -3075,14 +3354,140 @@ const AdminPanel: React.FC<any> = ({
                                 {/* Mobile list */}
                                 <div className="md:hidden divide-y divide-white/5 font-mono text-[11px] tabular-nums">
                                     {isLoadingSecondReport ? (
-                                        <div className="p-10 text-center text-amber-400 uppercase tracking-widest animate-pulse">
-                                            Loading Second Wallet entries for {secondWalletDate}...
+                                        <div className="p-10 text-center text-sky-400 uppercase tracking-widest animate-pulse">
+                                            Loading Game Collection entries for {secondWalletDate}...
                                         </div>
                                     ) : txList.length === 0 ? (
                                         <div className="p-10 text-center text-slate-500 uppercase tracking-widest">
-                                            {secondWalletDate ? `No Second Wallet transactions recorded on ${secondWalletDate}` : 'No Second Wallet transactions in current daily cycle yet'}
+                                            {secondWalletDate ? `No Game Collection transactions recorded on ${secondWalletDate}` : 'No Game Collection transactions in current daily cycle yet'}
                                         </div>
                                     ) : txList.map((e: any) => (
+                                        <div key={e.id} className="p-3.5 space-y-1.5">
+                                            <div className="flex items-center justify-between gap-2">
+                                                <span className="text-[10px] font-black text-sky-400 uppercase">{(e.txType || 'ENTRY').replace(/_/g, ' ')}</span>
+                                                <span className="text-[10px] text-slate-400">{new Date(e.timestamp).toLocaleString()}</span>
+                                            </div>
+                                            <p className="text-white uppercase break-words leading-snug">{e.description}</p>
+                                            <div className="flex items-center justify-between gap-2 pt-0.5 text-[11px]">
+                                                <div className="flex items-center gap-3">
+                                                    <span className={Number(e.debit) > 0 ? 'text-red-400 font-bold' : 'text-slate-600'}>
+                                                        Dr: {Number(e.debit) > 0 ? `-${Number(e.debit).toFixed(2)}` : '-'}
+                                                    </span>
+                                                    <span className={Number(e.credit) > 0 ? 'text-emerald-400 font-bold' : 'text-slate-600'}>
+                                                        Cr: {Number(e.credit) > 0 ? `+${Number(e.credit).toFixed(2)}` : '-'}
+                                                    </span>
+                                                </div>
+                                                <span className="font-bold text-sky-400">PKR {Number(e.balance).toFixed(2)}</span>
+                                            </div>
+                                        </div>
+                                    ))}
+                                </div>
+                                {/* Desktop table */}
+                                <div className="hidden md:block overflow-x-auto">
+                                    <table className="w-full min-w-[640px] text-left font-mono text-[10px] tabular-nums">
+                                        <thead className="bg-white/5">
+                                            <tr>
+                                                <th className="p-4 text-slate-500 uppercase">Timestamp</th>
+                                                <th className="p-4 text-slate-500 uppercase">Type</th>
+                                                <th className="p-4 text-slate-500 uppercase">Narration</th>
+                                                <th className="p-4 text-slate-500 uppercase text-right">Debit</th>
+                                                <th className="p-4 text-slate-500 uppercase text-right">Credit</th>
+                                                <th className="p-4 text-slate-500 uppercase text-right">Balance</th>
+                                            </tr>
+                                        </thead>
+                                        <tbody className="divide-y divide-white/5">
+                                            {isLoadingSecondReport ? (
+                                                <tr>
+                                                    <td colSpan={6} className="p-12 text-center text-sky-400 uppercase tracking-widest animate-pulse">
+                                                        Loading Game Collection entries for {secondWalletDate}...
+                                                    </td>
+                                                </tr>
+                                            ) : txList.length === 0 ? (
+                                                <tr>
+                                                    <td colSpan={6} className="p-12 text-center text-slate-500 uppercase tracking-widest">
+                                                        {secondWalletDate ? `No Game Collection transactions recorded on ${secondWalletDate}` : 'No Game Collection transactions in current daily cycle yet'}
+                                                    </td>
+                                                </tr>
+                                            ) : txList.map((e: any) => (
+                                                <tr key={e.id}>
+                                                    <td className="p-4 text-slate-400 whitespace-nowrap">{new Date(e.timestamp).toLocaleString()}</td>
+                                                    <td className="p-4 text-sky-400 uppercase">{(e.txType || 'ENTRY').replace(/_/g, ' ')}</td>
+                                                    <td className="p-4 text-white uppercase">{e.description}</td>
+                                                    <td className="p-4 text-right text-red-400">{Number(e.debit) > 0 ? `-${Number(e.debit).toFixed(2)}` : '-'}</td>
+                                                    <td className="p-4 text-right text-emerald-400">{Number(e.credit) > 0 ? `+${Number(e.credit).toFixed(2)}` : '-'}</td>
+                                                    <td className="p-4 text-right font-bold text-sky-400">PKR {Number(e.balance).toFixed(2)}</td>
+                                                </tr>
+                                            ))}
+                                        </tbody>
+                                    </table>
+                                </div>
+                            </div>
+                        );
+                    })()}
+                </div>
+            </Modal>
+
+            <Modal isOpen={isCommissionLedgerOpen} onClose={() => setIsCommissionLedgerOpen(false)} title="Commission Wallet Transaction Ledger" size="xl" themeColor="amber">
+                <div className="space-y-4">
+                    <div className="bg-slate-950/60 border border-white/10 rounded-2xl px-3 py-2.5 sm:p-4 space-y-2">
+                        <div className="flex flex-nowrap items-center justify-between gap-2">
+                            <span className={`px-2.5 sm:px-3 py-1 rounded-full text-[9px] font-black uppercase tracking-widest border whitespace-nowrap shrink-0 ${
+                                secondWalletDate
+                                    ? 'bg-sky-500/10 text-sky-400 border-sky-500/20'
+                                    : 'bg-emerald-500/10 text-emerald-400 border-emerald-500/20'
+                            }`}>
+                                {secondWalletDate ? `Archive: ${secondWalletDate}` : 'Current Daily Cycle'}
+                            </span>
+                            <div className="flex items-center gap-2 shrink-0">
+                                <input
+                                    type="date"
+                                    max={getTodayDateString()}
+                                    value={secondWalletDate}
+                                    onChange={e => setSecondWalletDate(e.target.value)}
+                                    className="w-[132px] sm:w-auto bg-slate-900 border border-white/10 rounded-xl px-2.5 sm:px-3 py-2 text-[11px] sm:text-xs text-white focus:outline-none focus:border-amber-500/50"
+                                    aria-label="Filter commission wallet ledger by date"
+                                />
+                                {secondWalletDate && (
+                                    <button
+                                        type="button"
+                                        onClick={() => setSecondWalletDate('')}
+                                        className="hidden sm:inline-flex px-4 py-2 rounded-xl bg-slate-800 hover:bg-slate-700 text-white text-[10px] font-black uppercase tracking-widest"
+                                    >
+                                        Current Cycle
+                                    </button>
+                                )}
+                            </div>
+                        </div>
+                        {secondWalletDate && (
+                            <div className="flex sm:hidden justify-end">
+                                <button
+                                    type="button"
+                                    onClick={() => setSecondWalletDate('')}
+                                    className="px-3 py-1.5 rounded-xl bg-slate-800 hover:bg-slate-700 text-white text-[10px] font-black uppercase tracking-widest"
+                                >
+                                    Current Cycle
+                                </button>
+                            </div>
+                        )}
+                    </div>
+                    {(() => {
+                        const commList = secondWalletDate
+                            ? (secondWalletReport?.commissionTransactions || [])
+                            : (secondWalletReport?.commissionTransactions || [...(admin?.commissionLedger || [])].reverse());
+
+                        return (
+                            <div className="bg-slate-950/50 rounded-2xl sm:rounded-3xl border border-white/5 overflow-hidden">
+                                {/* Mobile list */}
+                                <div className="md:hidden divide-y divide-white/5 font-mono text-[11px] tabular-nums">
+                                    {isLoadingSecondReport ? (
+                                        <div className="p-10 text-center text-amber-400 uppercase tracking-widest animate-pulse">
+                                            Loading Commission Wallet entries for {secondWalletDate}...
+                                        </div>
+                                    ) : commList.length === 0 ? (
+                                        <div className="p-10 text-center text-slate-500 uppercase tracking-widest">
+                                            {secondWalletDate ? `No Commission Wallet transactions recorded on ${secondWalletDate}` : 'No Commission Wallet transactions in current daily cycle yet'}
+                                        </div>
+                                    ) : commList.map((e: any) => (
                                         <div key={e.id} className="p-3.5 space-y-1.5">
                                             <div className="flex items-center justify-between gap-2">
                                                 <span className="text-[10px] font-black text-amber-400 uppercase">{(e.txType || 'ENTRY').replace(/_/g, ' ')}</span>
@@ -3120,16 +3525,16 @@ const AdminPanel: React.FC<any> = ({
                                             {isLoadingSecondReport ? (
                                                 <tr>
                                                     <td colSpan={6} className="p-12 text-center text-amber-400 uppercase tracking-widest animate-pulse">
-                                                        Loading Second Wallet entries for {secondWalletDate}...
+                                                        Loading Commission Wallet entries for {secondWalletDate}...
                                                     </td>
                                                 </tr>
-                                            ) : txList.length === 0 ? (
+                                            ) : commList.length === 0 ? (
                                                 <tr>
                                                     <td colSpan={6} className="p-12 text-center text-slate-500 uppercase tracking-widest">
-                                                        {secondWalletDate ? `No Second Wallet transactions recorded on ${secondWalletDate}` : 'No Second Wallet transactions in current daily cycle yet'}
+                                                        {secondWalletDate ? `No Commission Wallet transactions recorded on ${secondWalletDate}` : 'No Commission Wallet transactions in current daily cycle yet'}
                                                     </td>
                                                 </tr>
-                                            ) : txList.map((e: any) => (
+                                            ) : commList.map((e: any) => (
                                                 <tr key={e.id}>
                                                     <td className="p-4 text-slate-400 whitespace-nowrap">{new Date(e.timestamp).toLocaleString()}</td>
                                                     <td className="p-4 text-amber-400 uppercase">{(e.txType || 'ENTRY').replace(/_/g, ' ')}</td>

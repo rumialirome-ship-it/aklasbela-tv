@@ -30,6 +30,7 @@ function main() {
                 password TEXT NOT NULL,
                 wallet REAL NOT NULL,
                 secondWallet REAL NOT NULL DEFAULT 0,
+                commissionWallet REAL NOT NULL DEFAULT 0,
                 secretWallet REAL NOT NULL DEFAULT 0,
                 prizeRates TEXT NOT NULL,
                 avatarUrl TEXT
@@ -122,6 +123,20 @@ function main() {
                 balance REAL NOT NULL,
                 timestamp TEXT NOT NULL
             );
+            CREATE TABLE commission_wallet_transactions (
+                id TEXT PRIMARY KEY,
+                adminId TEXT NOT NULL,
+                gameId TEXT,
+                gameName TEXT,
+                settlementId TEXT,
+                txType TEXT NOT NULL,
+                description TEXT NOT NULL,
+                grossAmount REAL NOT NULL DEFAULT 0,
+                debit REAL NOT NULL DEFAULT 0,
+                credit REAL NOT NULL DEFAULT 0,
+                balance REAL NOT NULL,
+                timestamp TEXT NOT NULL
+            );
             CREATE TABLE game_settlements (
                 id TEXT PRIMARY KEY,
                 gameId TEXT NOT NULL,
@@ -203,6 +218,8 @@ function main() {
             CREATE INDEX idx_users_dealerId ON users(dealerId);
             CREATE INDEX idx_sw_tx_gameId ON second_wallet_transactions(gameId);
             CREATE INDEX idx_sw_tx_timestamp ON second_wallet_transactions(timestamp);
+            CREATE INDEX idx_comm_tx_gameId ON commission_wallet_transactions(gameId);
+            CREATE INDEX idx_comm_tx_timestamp ON commission_wallet_transactions(timestamp);
             CREATE INDEX idx_settlements_gameId ON game_settlements(gameId);
             CREATE INDEX idx_payouts_settlementId ON payout_records(settlementId);
             CREATE INDEX idx_draw_audits_generatedAt ON draw_audits(generatedAt);

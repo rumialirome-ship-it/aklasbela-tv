@@ -122,6 +122,12 @@ const connect = () => {
             addedSecondWallet = true;
         } catch (e) {}
 
+        let addedCommissionWallet = false;
+        try {
+            db.prepare("ALTER TABLE admins ADD COLUMN commissionWallet REAL NOT NULL DEFAULT 0").run();
+            addedCommissionWallet = true;
+        } catch (e) {}
+
         db.exec(`
             CREATE TABLE IF NOT EXISTS second_wallet_transactions (
                 id TEXT PRIMARY KEY,
@@ -131,6 +137,20 @@ const connect = () => {
                 userId TEXT,
                 userName TEXT,
                 betId TEXT,
+                settlementId TEXT,
+                txType TEXT NOT NULL,
+                description TEXT NOT NULL,
+                grossAmount REAL NOT NULL DEFAULT 0,
+                debit REAL NOT NULL DEFAULT 0,
+                credit REAL NOT NULL DEFAULT 0,
+                balance REAL NOT NULL,
+                timestamp TEXT NOT NULL
+            );
+            CREATE TABLE IF NOT EXISTS commission_wallet_transactions (
+                id TEXT PRIMARY KEY,
+                adminId TEXT NOT NULL,
+                gameId TEXT,
+                gameName TEXT,
                 settlementId TEXT,
                 txType TEXT NOT NULL,
                 description TEXT NOT NULL,
@@ -204,6 +224,8 @@ const connect = () => {
             );
             CREATE INDEX IF NOT EXISTS idx_sw_tx_gameId ON second_wallet_transactions(gameId);
             CREATE INDEX IF NOT EXISTS idx_sw_tx_timestamp ON second_wallet_transactions(timestamp);
+            CREATE INDEX IF NOT EXISTS idx_comm_tx_gameId ON commission_wallet_transactions(gameId);
+            CREATE INDEX IF NOT EXISTS idx_comm_tx_timestamp ON commission_wallet_transactions(timestamp);
             CREATE INDEX IF NOT EXISTS idx_settlements_gameId ON game_settlements(gameId);
             CREATE INDEX IF NOT EXISTS idx_payouts_settlementId ON payout_records(settlementId);
             CREATE INDEX IF NOT EXISTS idx_draw_audits_generatedAt ON draw_audits(generatedAt);
@@ -213,6 +235,44 @@ const connect = () => {
         if (addedSecondWallet) {
             try {
                 db.prepare("UPDATE admins SET secondWallet = COALESCE(secretWallet, 0) WHERE secondWallet = 0 AND COALESCE(secretWallet, 0) > 0").run();
+            } catch (e) {}
+        }
+
+        // One-time split of previously retained 10% commissions out of secondWallet into dedicated commissionWallet
+        if (addedCommissionWallet) {
+            try {
+                db.transaction(() => {
+                    const adminRow = db.prepare("SELECT id, secondWallet FROM admins WHERE LOWER(id) = 'guru'").get();
+                    const existingCommTxCount = db.prepare("SELECT COUNT(*) as c FROM commission_wallet_transactions").get()?.c || 0;
+                    if (adminRow && existingCommTxCount === 0) {
+                        const settledCommRow = db.prepare("SELECT COALESCE(SUM(commissionAmount), 0) as totalComm FROM game_settlements WHERE status = 'SETTLED'").get();
+                        const priorTransfersRow = db.prepare("SELECT COALESCE(SUM(debit), 0) as totalMoved FROM second_wallet_transactions WHERE txType = 'TRANSFER_TO_MAIN'").get();
+                        const totalSettledComm = Math.round((Number(settledCommRow?.totalComm) || 0) * 100) / 100;
+                        const totalPriorMoved = Math.round((Number(priorTransfersRow?.totalMoved) || 0) * 100) / 100;
+                        const unallocatedComm = Math.max(0, Math.round((totalSettledComm - totalPriorMoved) * 100) / 100);
+                        const swBal = Math.round((Number(adminRow.secondWallet) || 0) * 100) / 100;
+                        const reservedRow = db.prepare(`
+                            SELECT COALESCE(SUM(b.totalAmount), 0) as reserved
+                            FROM bets b JOIN games g ON g.id = b.gameId
+                            WHERE COALESCE(g.payoutsApproved, 0) = 0
+                        `).get();
+                        const reserved = Math.round((Number(reservedRow?.reserved) || 0) * 100) / 100;
+                        const movable = Math.min(unallocatedComm, Math.max(0, Math.round((swBal - reserved) * 100) / 100));
+                        if (movable > 0) {
+                            const newSw = Math.round((swBal - movable) * 100) / 100;
+                            const ts = new Date().toISOString();
+                            db.prepare("UPDATE admins SET secondWallet = ?, secretWallet = ?, commissionWallet = ? WHERE id = ?").run(newSw, newSw, movable, adminRow.id);
+                            db.prepare(`
+                                INSERT INTO second_wallet_transactions (id, adminId, txType, description, grossAmount, debit, credit, balance, timestamp)
+                                VALUES (?, ?, 'COMMISSION', ?, ?, ?, 0, ?, ?)
+                            `).run(uuidv4(), adminRow.id, '10% Settled Commission Separated to Commission Wallet', movable, movable, newSw, ts);
+                            db.prepare(`
+                                INSERT INTO commission_wallet_transactions (id, adminId, txType, description, grossAmount, debit, credit, balance, timestamp)
+                                VALUES (?, ?, 'COMMISSION_EARNED', ?, ?, 0, ?, ?, ?)
+                            `).run(uuidv4(), adminRow.id, 'Opening Balance: Prior Settled 10% Commissions', movable, movable, movable, ts);
+                        }
+                    }
+                })();
             } catch (e) {}
         }
 
@@ -310,15 +370,21 @@ const findAccountById = (id, table, options = {}) => {
                 : [];
             if (table === 'admins') {
                 const swBalance = Number(account.secondWallet ?? account.secretWallet) || 0;
+                const commBalance = Number(account.commissionWallet) || 0;
                 const reserved = getReservedUnsettledPool();
                 const collectionRow = db.prepare('SELECT COALESCE(SUM(totalAmount), 0) as totalCollection FROM bets WHERE cycleKey = ?').get(activeCycleKey);
                 account.secondWallet = swBalance;
+                account.gameCollectionWallet = swBalance;
+                account.commissionWallet = commBalance;
                 account.secretWallet = swBalance;
                 account.reservedUnsettledPool = reserved;
                 account.transferableSecondWallet = Math.max(0, Math.round((swBalance - reserved) * 100) / 100);
                 account.totalCollectionToday = Math.round((Number(collectionRow?.totalCollection) || 0) * 100) / 100;
                 account.secretLedger = includeLedger
                     ? db.prepare("SELECT * FROM second_wallet_transactions WHERE LOWER(adminId) = LOWER(?) AND timestamp >= ? ORDER BY timestamp ASC").all(id, cycleStartISO)
+                    : [];
+                account.commissionLedger = includeLedger
+                    ? db.prepare("SELECT * FROM commission_wallet_transactions WHERE LOWER(adminId) = LOWER(?) AND timestamp >= ? ORDER BY timestamp ASC").all(id, cycleStartISO)
                     : [];
             }
         } else {
@@ -585,15 +651,101 @@ const transferFromSecondWallet = (adminId, amount) => {
         addSecondWalletTransaction({
             adminId: adminRow.id,
             txType: 'TRANSFER_TO_MAIN',
-            description: 'Settled Commission Transfer to Main Admin Wallet',
+            description: 'Manual Transfer from Game Collection Wallet to Main Admin Wallet',
             grossAmount: amt,
             debit: amt,
             credit: 0
         });
-        addLedgerEntry(adminRow.id, 'ADMIN', 'Transfer from Second Wallet (Collection & Commission)', 0, amt);
+        addLedgerEntry(adminRow.id, 'ADMIN', 'Manual Transfer from Game Collection Wallet', 0, amt);
         updatedAdmin = findAccountById(adminRow.id, 'admins');
     });
     return updatedAdmin;
+};
+
+const addCommissionWalletTransaction = ({
+    adminId = 'Guru',
+    gameId = null,
+    gameName = null,
+    settlementId = null,
+    txType,
+    description,
+    grossAmount = 0,
+    debit = 0,
+    credit = 0
+}) => {
+    const adminRow = db.prepare('SELECT id, commissionWallet FROM admins WHERE LOWER(id) = LOWER(?)').get(adminId);
+    if (!adminRow) throw { status: 404, message: 'Admin account not found.' };
+    const lastBalance = Number(adminRow.commissionWallet) || 0;
+    const debitAmt = Math.round((Number(debit) || 0) * 100) / 100;
+    const creditAmt = Math.round((Number(credit) || 0) * 100) / 100;
+    const grossAmt = Math.round((Number(grossAmount) || 0) * 100) / 100;
+
+    if (debitAmt > 0 && lastBalance < debitAmt) {
+        throw { status: 400, message: 'Insufficient funds in Commission Wallet.' };
+    }
+
+    const newBalance = Math.round((lastBalance - debitAmt + creditAmt) * 100) / 100;
+    const txId = uuidv4();
+    db.prepare(`
+        INSERT INTO commission_wallet_transactions
+        (id, adminId, gameId, gameName, settlementId, txType, description, grossAmount, debit, credit, balance, timestamp)
+        VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+    `).run(
+        txId,
+        adminRow.id,
+        gameId,
+        gameName,
+        settlementId,
+        txType,
+        description,
+        grossAmt,
+        debitAmt,
+        creditAmt,
+        newBalance,
+        new Date().toISOString()
+    );
+    db.prepare('UPDATE admins SET commissionWallet = ? WHERE id = ?').run(newBalance, adminRow.id);
+    return { txId, newBalance };
+};
+
+const transferFromCommissionWallet = (adminId, amount) => {
+    const amt = Math.round((Number(amount) || 0) * 100) / 100;
+    if (!Number.isFinite(amt) || amt <= 0) {
+        throw { status: 400, message: 'Invalid transfer amount.' };
+    }
+    let updatedAdmin;
+    runInTransaction(() => {
+        const adminRow = db.prepare('SELECT id, commissionWallet FROM admins WHERE LOWER(id) = LOWER(?)').get(adminId);
+        if (!adminRow) throw { status: 404, message: 'Admin account not found.' };
+        const currentCommissionWallet = Math.round((Number(adminRow.commissionWallet) || 0) * 100) / 100;
+
+        if (amt > currentCommissionWallet) {
+            throw {
+                status: 400,
+                message: `Cannot transfer PKR ${amt.toLocaleString()}. Available Commission Wallet balance is PKR ${currentCommissionWallet.toLocaleString()}.`
+            };
+        }
+
+        addCommissionWalletTransaction({
+            adminId: adminRow.id,
+            txType: 'TRANSFER_TO_MAIN',
+            description: 'Manual Transfer from Commission Wallet to Main Admin Wallet',
+            grossAmount: amt,
+            debit: amt,
+            credit: 0
+        });
+        addLedgerEntry(adminRow.id, 'ADMIN', 'Manual Transfer from Commission Wallet (10% Commission)', 0, amt);
+        updatedAdmin = findAccountById(adminRow.id, 'admins');
+    });
+    return updatedAdmin;
+};
+
+const getCommissionWalletTransactions = (filter = {}) => {
+    if (!db) return [];
+    const range = resolveDateFilter(filter);
+    return range.isArchiveQuery
+        ? db.prepare('SELECT * FROM commission_wallet_transactions WHERE timestamp >= ? AND timestamp <= ? ORDER BY timestamp DESC').all(range.startIso, range.endIso)
+        : db.prepare('SELECT * FROM commission_wallet_transactions WHERE timestamp >= ? ORDER BY timestamp DESC').all(range.startIso);
 };
 
 const getMatchingNumbersAndStakeForBet = (bet, game) => {
@@ -890,10 +1042,21 @@ const settleGamePayoutsInternal = (gameId, verifiedBy = 'Guru') => {
             gameName: game.name,
             settlementId,
             txType: 'COMMISSION',
-            description: `10% Platform Commission Retained: ${game.name} #${game.winningNumber} (Pool PKR ${totalCollection.toLocaleString()})`,
+            description: `10% Commission Allocated to Commission Wallet: ${game.name} #${game.winningNumber} (Pool PKR ${totalCollection.toLocaleString()})`,
+            grossAmount: commissionAmount,
+            debit: commissionAmount,
+            credit: 0
+        });
+        addCommissionWalletTransaction({
+            adminId: adminRow.id,
+            gameId: game.id,
+            gameName: game.name,
+            settlementId,
+            txType: 'COMMISSION_EARNED',
+            description: `10% Commission Earned: ${game.name} #${game.winningNumber} (Pool PKR ${totalCollection.toLocaleString()})`,
             grossAmount: commissionAmount,
             debit: 0,
-            credit: 0
+            credit: commissionAmount
         });
     }
 
@@ -1684,11 +1847,20 @@ const getFinancialSummary = (filter = {}) => {
     const range = resolveDateFilter(filter);
     const { activeCycleKey } = getActiveCycleWindow();
     const allUsers = buildUsersLookup();
-    const adminRow = db.prepare("SELECT secondWallet, secretWallet, wallet FROM admins WHERE LOWER(id) = 'guru'").get();
+    const adminRow = db.prepare("SELECT secondWallet, secretWallet, commissionWallet, wallet FROM admins WHERE LOWER(id) = 'guru'").get();
     const mainWalletBalance = Math.round((Number(adminRow?.wallet) || 0) * 100) / 100;
-    const secondWallet = Number(adminRow?.secondWallet ?? adminRow?.secretWallet) || 0;
+    const secondWallet = Math.round((Number(adminRow?.secondWallet ?? adminRow?.secretWallet) || 0) * 100) / 100;
+    const commissionWallet = Math.round((Number(adminRow?.commissionWallet) || 0) * 100) / 100;
     const reserved = getReservedUnsettledPool();
     const transferableBalance = Math.max(0, Math.round((secondWallet - reserved) * 100) / 100);
+    const gameWalletTransferRow = range.isArchiveQuery
+        ? db.prepare("SELECT COALESCE(SUM(debit), 0) as total FROM second_wallet_transactions WHERE txType = 'TRANSFER_TO_MAIN' AND timestamp >= ? AND timestamp <= ?").get(range.startIso, range.endIso)
+        : db.prepare("SELECT COALESCE(SUM(debit), 0) as total FROM second_wallet_transactions WHERE txType = 'TRANSFER_TO_MAIN' AND timestamp >= ?").get(range.startIso);
+    const commWalletTransferRow = range.isArchiveQuery
+        ? db.prepare("SELECT COALESCE(SUM(debit), 0) as total FROM commission_wallet_transactions WHERE txType = 'TRANSFER_TO_MAIN' AND timestamp >= ? AND timestamp <= ?").get(range.startIso, range.endIso)
+        : db.prepare("SELECT COALESCE(SUM(debit), 0) as total FROM commission_wallet_transactions WHERE txType = 'TRANSFER_TO_MAIN' AND timestamp >= ?").get(range.startIso);
+    const totalGameWalletTransferred = Math.round((Number(gameWalletTransferRow?.total) || 0) * 100) / 100;
+    const totalCommissionTransferred = Math.round((Number(commWalletTransferRow?.total) || 0) * 100) / 100;
 
     let summary = [];
     let totalBetsCount = 0;
@@ -1822,9 +1994,13 @@ const getFinancialSummary = (filter = {}) => {
         netProfit: 0,
         mainWalletBalance,
         secondWallet,
+        gameCollectionWallet: secondWallet,
+        commissionWallet,
         secretWallet: secondWallet,
         reservedUnsettledPool: reserved,
-        transferableBalance
+        transferableBalance,
+        totalGameWalletTransferred,
+        totalCommissionTransferred
     });
 
     if (totals.totalStake < totalPlayedAmount) {
@@ -1845,9 +2021,10 @@ const getSecondWalletReport = (filter = {}) => {
     const range = resolveDateFilter(filter);
     const { activeCycleKey } = getActiveCycleWindow();
 
-    const adminRow = db.prepare("SELECT wallet, secondWallet, secretWallet FROM admins WHERE LOWER(id) = 'guru'").get();
-    const secondWalletBalance = Number(adminRow?.secondWallet ?? adminRow?.secretWallet) || 0;
-    const mainWalletBalance = Number(adminRow?.wallet) || 0;
+    const adminRow = db.prepare("SELECT wallet, secondWallet, secretWallet, commissionWallet FROM admins WHERE LOWER(id) = 'guru'").get();
+    const secondWalletBalance = Math.round((Number(adminRow?.secondWallet ?? adminRow?.secretWallet) || 0) * 100) / 100;
+    const commissionWalletBalance = Math.round((Number(adminRow?.commissionWallet) || 0) * 100) / 100;
+    const mainWalletBalance = Math.round((Number(adminRow?.wallet) || 0) * 100) / 100;
     const reservedUnsettledPool = getReservedUnsettledPool();
     const transferableBalance = Math.max(0, Math.round((secondWalletBalance - reservedUnsettledPool) * 100) / 100);
 
@@ -1898,6 +2075,21 @@ const getSecondWalletReport = (filter = {}) => {
         ? db.prepare('SELECT * FROM second_wallet_transactions WHERE timestamp >= ? AND timestamp <= ? ORDER BY timestamp DESC').all(range.startIso, range.endIso)
         : db.prepare('SELECT * FROM second_wallet_transactions WHERE timestamp >= ? ORDER BY timestamp DESC').all(range.startIso);
 
+    const commissionTransactions = range.isArchiveQuery
+        ? db.prepare('SELECT * FROM commission_wallet_transactions WHERE timestamp >= ? AND timestamp <= ? ORDER BY timestamp DESC').all(range.startIso, range.endIso)
+        : db.prepare('SELECT * FROM commission_wallet_transactions WHERE timestamp >= ? ORDER BY timestamp DESC').all(range.startIso);
+
+    const gameTransfersRange = range.isArchiveQuery
+        ? db.prepare("SELECT COALESCE(SUM(debit), 0) as total FROM second_wallet_transactions WHERE txType = 'TRANSFER_TO_MAIN' AND timestamp >= ? AND timestamp <= ?").get(range.startIso, range.endIso)
+        : db.prepare("SELECT COALESCE(SUM(debit), 0) as total FROM second_wallet_transactions WHERE txType = 'TRANSFER_TO_MAIN' AND timestamp >= ?").get(range.startIso);
+
+    const commTransfersRange = range.isArchiveQuery
+        ? db.prepare("SELECT COALESCE(SUM(debit), 0) as total FROM commission_wallet_transactions WHERE txType = 'TRANSFER_TO_MAIN' AND timestamp >= ? AND timestamp <= ?").get(range.startIso, range.endIso)
+        : db.prepare("SELECT COALESCE(SUM(debit), 0) as total FROM commission_wallet_transactions WHERE txType = 'TRANSFER_TO_MAIN' AND timestamp >= ?").get(range.startIso);
+
+    const allTimeGameTransferred = db.prepare("SELECT COALESCE(SUM(debit), 0) as total FROM second_wallet_transactions WHERE txType = 'TRANSFER_TO_MAIN'").get();
+    const allTimeCommTransferred = db.prepare("SELECT COALESCE(SUM(debit), 0) as total FROM commission_wallet_transactions WHERE txType = 'TRANSFER_TO_MAIN'").get();
+
     const drawAudits = range.isArchiveQuery
         ? db.prepare('SELECT * FROM draw_audits WHERE generatedAt >= ? AND generatedAt <= ? ORDER BY generatedAt DESC').all(range.startIso, range.endIso)
         : db.prepare('SELECT * FROM draw_audits WHERE cycleKey = ? ORDER BY generatedAt DESC').all(activeCycleKey);
@@ -1917,6 +2109,8 @@ const getSecondWalletReport = (filter = {}) => {
         totalUnclaimedRetained: 0,
         totalCarryoverUsed: 0,
         totalRefunded: 0,
+        totalGameWalletTransferred: Math.round((Number(gameTransfersRange?.total) || 0) * 100) / 100,
+        totalCommissionTransferred: Math.round((Number(commTransfersRange?.total) || 0) * 100) / 100,
         settledGamesCount: settlements.length,
         payoutRecordsCount: payoutRecords.length
     });
@@ -1935,6 +2129,8 @@ const getSecondWalletReport = (filter = {}) => {
 
     return {
         secondWalletBalance,
+        gameCollectionWalletBalance: secondWalletBalance,
+        commissionWalletBalance,
         mainWalletBalance,
         reservedUnsettledPool,
         transferableBalance,
@@ -1949,12 +2145,15 @@ const getSecondWalletReport = (filter = {}) => {
             totalUnclaimedRetained: Math.round((Number(allTimeAgg?.totalUnclaimedRetained) || 0) * 100) / 100,
             totalCarryoverUsed: Math.round((Number(allTimeAgg?.totalCarryoverUsed) || 0) * 100) / 100,
             totalRefunded: Math.round((Number(allTimeAgg?.totalRefunded) || 0) * 100) / 100,
+            totalGameWalletTransferred: Math.round((Number(allTimeGameTransferred?.total) || 0) * 100) / 100,
+            totalCommissionTransferred: Math.round((Number(allTimeCommTransferred?.total) || 0) * 100) / 100,
             settledGamesCount: Number(allTimeAgg?.settledGamesCount) || 0
         },
         activeGameCollections,
         settlements,
         payoutRecords,
         transactions,
+        commissionTransactions,
         drawAudits
     };
 };
@@ -2713,6 +2912,8 @@ module.exports = {
     transferWalletFunds,
     transferFromSecondWallet,
     transferFromSecretWallet: transferFromSecondWallet,
+    transferFromCommissionWallet,
+    getCommissionWalletTransactions,
     createDealer,
     updateDealer,
     findUsersByDealerId,

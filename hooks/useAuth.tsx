@@ -23,6 +23,9 @@ const parseAccountDates = (acc: any) => {
     if (acc && acc.secretLedger) {
         acc.secretLedger = acc.secretLedger.map((e: any) => ({ ...e, timestamp: new Date(e.timestamp) }));
     }
+    if (acc && acc.commissionLedger) {
+        acc.commissionLedger = acc.commissionLedger.map((e: any) => ({ ...e, timestamp: new Date(e.timestamp) }));
+    }
     return acc;
 };
 
