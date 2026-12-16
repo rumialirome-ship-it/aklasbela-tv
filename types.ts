@@ -82,6 +82,7 @@ export interface GameSettlement {
   unclaimedRetained: number;
   carryoverUsed?: number;
   refundedAmount?: number;
+  netRetained?: number;
   winnersCount: number;
   status: string;
   verifiedBy?: string;
@@ -170,9 +171,13 @@ export interface SecondWalletReport {
     totalDealerCommission?: number;
     totalNetCollection?: number;
     totalCommission: number;
+    totalWinnerPool?: number;
     totalPaidOut: number;
     totalUnclaimedRetained: number;
+    totalUnclaimedPool?: number;
     totalCarryoverUsed?: number;
+    netRetained?: number;
+    netProfit?: number;
     totalRefunded?: number;
     totalGameWalletTransferred?: number;
     totalCommissionTransferred?: number;
@@ -184,9 +189,13 @@ export interface SecondWalletReport {
     totalDealerCommission?: number;
     totalNetCollection?: number;
     totalCommission: number;
+    totalWinnerPool?: number;
     totalPaidOut: number;
     totalUnclaimedRetained: number;
+    totalUnclaimedPool?: number;
     totalCarryoverUsed?: number;
+    netRetained?: number;
+    netProfit?: number;
     totalRefunded?: number;
     totalGameWalletTransferred?: number;
     totalCommissionTransferred?: number;

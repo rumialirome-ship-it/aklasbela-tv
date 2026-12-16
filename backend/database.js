@@ -1910,11 +1910,128 @@ const approvePayoutsForGame = (gameId, verifiedBy = 'Guru') => {
     return updatedGame;
 };
 
+const buildSettledRowMetrics = (settlement) => {
+    const totalStake = Math.round((Number(settlement.totalCollection) || 0) * 100) / 100;
+    const dealerCommission = Math.round((Number(settlement.dealerCommission) || 0) * 100) / 100;
+    const netCollection = Number(settlement.netCollection) > 0 || dealerCommission > 0
+        ? Math.max(0, Math.round((totalStake - dealerCommission) * 100) / 100)
+        : totalStake;
+    const isRefunded = settlement.status === 'NO_RESULT_REFUNDED';
+    if (isRefunded) {
+        return {
+            gameName: settlement.gameName,
+            winningNumber: 'REFUNDED',
+            status: 'NO_RESULT_REFUNDED',
+            isSettled: true,
+            totalStake,
+            dealerCommission,
+            netCollection,
+            winnerPoolAmount: 0,
+            totalPayouts: 0,
+            savedToSecret: 0,
+            unclaimedWinnerPool: 0,
+            carryoverUsed: 0,
+            refundedAmount: Math.round((Number(settlement.refundedAmount) || totalStake) * 100) / 100,
+            totalDealerProfit: dealerCommission,
+            totalCommissions: 0,
+            projectedCommission: 0,
+            projectedWinnerPool: 0,
+            winnersCount: 0,
+            netProfit: 0,
+            netRetained: 0
+        };
+    }
+    const totalCommissions = Math.round((Number(settlement.commissionAmount) || 0) * 100) / 100;
+    const rawWinnerPool = Number(settlement.winnerPoolAmount);
+    const winnerPoolAmount = Number.isFinite(rawWinnerPool) && (rawWinnerPool > 0 || netCollection === 0)
+        ? Math.round(rawWinnerPool * 100) / 100
+        : Math.max(0, Math.round((netCollection - totalCommissions) * 100) / 100);
+    const totalPayouts = Math.round((Number(settlement.totalPaidOut) || 0) * 100) / 100;
+    const unclaimedWinnerPool = Math.max(0, Math.round((winnerPoolAmount - totalPayouts) * 100) / 100);
+    const carryoverUsed = Math.max(0, Math.round((totalPayouts - winnerPoolAmount) * 100) / 100);
+    const netRetained = Math.round((totalCommissions + unclaimedWinnerPool) * 100) / 100;
+
+    return {
+        gameName: settlement.gameName,
+        winningNumber: settlement.winningNumber,
+        status: settlement.status || 'SETTLED',
+        isSettled: true,
+        totalStake,
+        dealerCommission,
+        netCollection,
+        winnerPoolAmount,
+        totalPayouts,
+        savedToSecret: unclaimedWinnerPool,
+        unclaimedWinnerPool,
+        carryoverUsed,
+        refundedAmount: 0,
+        totalDealerProfit: dealerCommission,
+        totalCommissions,
+        projectedCommission: totalCommissions,
+        projectedWinnerPool: winnerPoolAmount,
+        winnersCount: Number(settlement.winnersCount) || 0,
+        netProfit: netRetained,
+        netRetained
+    };
+};
+
+const aggregateSettlementPoolTotals = (settlementRows) => {
+    const settled = (settlementRows || []).filter(s => s.status !== 'NO_RESULT_REFUNDED');
+    const refunded = (settlementRows || []).filter(s => s.status === 'NO_RESULT_REFUNDED');
+    const totalCollected = Math.round((settlementRows || []).reduce((sum, s) => sum + (Number(s.totalCollection) || 0), 0) * 100) / 100;
+    const totalDealerCommission = Math.round((settlementRows || []).reduce((sum, s) => sum + (Number(s.dealerCommission) || 0), 0) * 100) / 100;
+    const totalNetCollection = Math.round((settlementRows || []).reduce((sum, s) => {
+        const sTotal = Number(s.totalCollection) || 0;
+        const sDealer = Number(s.dealerCommission) || 0;
+        const sNet = Number(s.netCollection) > 0 || sDealer > 0 ? Math.max(0, Math.round((sTotal - sDealer) * 100) / 100) : sTotal;
+        return sum + sNet;
+    }, 0) * 100) / 100;
+    const totalCommission = Math.round(settled.reduce((sum, s) => sum + (Number(s.commissionAmount) || 0), 0) * 100) / 100;
+    const totalWinnerPool = Math.round(settled.reduce((sum, s) => {
+        const sTotal = Number(s.totalCollection) || 0;
+        const sDealer = Number(s.dealerCommission) || 0;
+        const sNet = Number(s.netCollection) > 0 || sDealer > 0 ? Math.max(0, Math.round((sTotal - sDealer) * 100) / 100) : sTotal;
+        const sComm = Number(s.commissionAmount) || 0;
+        const wp = Number(s.winnerPoolAmount) > 0 || sNet === 0 ? (Number(s.winnerPoolAmount) || 0) : Math.max(0, Math.round((sNet - sComm) * 100) / 100);
+        return sum + wp;
+    }, 0) * 100) / 100;
+    const totalPaidOut = Math.round(settled.reduce((sum, s) => sum + (Number(s.totalPaidOut) || 0), 0) * 100) / 100;
+    const totalCarryoverUsed = Math.round(settled.reduce((sum, s) => {
+        const sTotal = Number(s.totalCollection) || 0;
+        const sDealer = Number(s.dealerCommission) || 0;
+        const sNet = Number(s.netCollection) > 0 || sDealer > 0 ? Math.max(0, Math.round((sTotal - sDealer) * 100) / 100) : sTotal;
+        const sComm = Number(s.commissionAmount) || 0;
+        const wp = Number(s.winnerPoolAmount) > 0 || sNet === 0 ? (Number(s.winnerPoolAmount) || 0) : Math.max(0, Math.round((sNet - sComm) * 100) / 100);
+        const paid = Number(s.totalPaidOut) || 0;
+        return sum + Math.max(0, Math.round((paid - wp) * 100) / 100);
+    }, 0) * 100) / 100;
+    // Actual Unclaimed Winner Pool = Winner Pool (90% of Net Collection) - Total Paid Out.
+    // Subtracting aggregate payouts ensures carryover paid out from earlier games is never double-counted.
+    const totalUnclaimedRetained = Math.max(0, Math.round((totalWinnerPool - totalPaidOut) * 100) / 100);
+    const netRetained = Math.round((totalCommission + totalUnclaimedRetained) * 100) / 100;
+    const totalRefunded = Math.round(refunded.reduce((sum, s) => sum + (Number(s.refundedAmount) || Number(s.totalCollection) || 0), 0) * 100) / 100;
+
+    return {
+        totalCollected,
+        totalDealerCommission,
+        totalNetCollection,
+        totalCommission,
+        totalWinnerPool,
+        totalPaidOut,
+        totalUnclaimedRetained,
+        totalUnclaimedPool: totalUnclaimedRetained,
+        totalCarryoverUsed,
+        netRetained,
+        netProfit: netRetained,
+        totalRefunded,
+        settledGamesCount: (settlementRows || []).length
+    };
+};
+
 const getFinancialSummary = (filter = {}) => {
     if (!db) return null;
     const range = resolveDateFilter(filter);
     const { activeCycleKey } = getActiveCycleWindow();
-    const allUsers = buildUsersLookup();
     const adminRow = db.prepare("SELECT secondWallet, secretWallet, commissionWallet, wallet FROM admins WHERE LOWER(id) = 'guru'").get();
     const mainWalletBalance = Math.round((Number(adminRow?.wallet) || 0) * 100) / 100;
     const secondWallet = Math.round((Number(adminRow?.secondWallet ?? adminRow?.secretWallet) || 0) * 100) / 100;
@@ -1931,6 +2048,7 @@ const getFinancialSummary = (filter = {}) => {
     const totalCommissionTransferred = Math.round((Number(commWalletTransferRow?.total) || 0) * 100) / 100;
 
     let summary = [];
+    let settlementRowsForTotals = [];
     let totalBetsCount = 0;
     let totalPlayedAmount = 0;
     let totalDealerCommissions = 0;
@@ -1948,30 +2066,11 @@ const getFinancialSummary = (filter = {}) => {
         totalDealerCommissions = Math.round(archivedBets.reduce((s, b) => s + (Number(b.dealerCommission) || 0), 0) * 100) / 100;
         totalUserCommissions = Math.round(archivedBets.reduce((s, b) => s + (Number(b.userCommission) || 0), 0) * 100) / 100;
 
+        settlementRowsForTotals = archivedSettlements;
         const settledGameIds = new Set(archivedSettlements.map(s => s.gameId));
-        summary = archivedSettlements.map(settlement => {
-            const totalStake = Number(settlement.totalCollection) || 0;
-            const dComm = Number(settlement.dealerCommission) || 0;
-            const netColl = Number(settlement.netCollection) > 0 || dComm > 0
-                ? Math.max(0, Math.round((totalStake - dComm) * 100) / 100)
-                : totalStake;
-            return {
-                gameName: settlement.gameName,
-                winningNumber: settlement.status === 'NO_RESULT_REFUNDED' ? 'REFUNDED' : settlement.winningNumber,
-                totalStake,
-                dealerCommission: dComm,
-                netCollection: netColl,
-                totalPayouts: Number(settlement.totalPaidOut) || 0,
-                savedToSecret: Number(settlement.unclaimedRetained) || 0,
-                carryoverUsed: Number(settlement.carryoverUsed) || 0,
-                refundedAmount: Number(settlement.refundedAmount) || 0,
-                totalDealerProfit: dComm,
-                totalCommissions: Number(settlement.commissionAmount) || 0,
-                netProfit: Math.round(((Number(settlement.commissionAmount) || 0) + (Number(settlement.unclaimedRetained) || 0)) * 100) / 100
-            };
-        });
+        summary = archivedSettlements.map(buildSettledRowMetrics);
 
-        // Also reflect any unsettled played bets in the archived window
+        // Also reflect any unsettled played bets in the archived window without inflating realized profit/unclaimed
         const pendingArchiveByGame = new Map();
         archivedBets.forEach(b => {
             if (settledGameIds.has(b.gameId)) return;
@@ -1982,20 +2081,29 @@ const getFinancialSummary = (filter = {}) => {
         });
         pendingArchiveByGame.forEach(entry => {
             const netColl = Math.max(0, Math.round((entry.totalStake - entry.dealerCommission) * 100) / 100);
-            const estCommission = Math.round(netColl * 0.10 * 100) / 100;
+            const projCommission = Math.round(netColl * 0.10 * 100) / 100;
+            const projWinnerPool = Math.round((netColl - projCommission) * 100) / 100;
             summary.push({
                 gameName: entry.gameName,
                 winningNumber: 'PENDING',
+                status: 'PENDING',
+                isSettled: false,
                 totalStake: entry.totalStake,
                 dealerCommission: entry.dealerCommission,
                 netCollection: netColl,
+                winnerPoolAmount: 0,
                 totalPayouts: 0,
                 savedToSecret: 0,
+                unclaimedWinnerPool: 0,
                 carryoverUsed: 0,
                 refundedAmount: 0,
                 totalDealerProfit: entry.dealerCommission,
-                totalCommissions: estCommission,
-                netProfit: estCommission
+                totalCommissions: 0,
+                projectedCommission: projCommission,
+                projectedWinnerPool: projWinnerPool,
+                winnersCount: 0,
+                netProfit: 0,
+                netRetained: 0
             });
         });
     } else {
@@ -2013,77 +2121,74 @@ const getFinancialSummary = (filter = {}) => {
             gamesWithBets.has(g.id)
         );
 
+        const settlementsByGame = new Map(
+            db.prepare('SELECT * FROM game_settlements WHERE cycleKey = ?').all(activeCycleKey).map(s => [s.gameId, s])
+        );
+
         summary = activeOrSettledGames.map(game => {
-            const settlement = db.prepare('SELECT * FROM game_settlements WHERE gameId = ? AND cycleKey = ?').get(game.id, activeCycleKey);
+            const settlement = settlementsByGame.get(game.id);
             if (settlement) {
-                const totalStake = Number(settlement.totalCollection) || 0;
-                const dComm = Number(settlement.dealerCommission) || 0;
-                const netColl = Number(settlement.netCollection) > 0 || dComm > 0
-                    ? Math.max(0, Math.round((totalStake - dComm) * 100) / 100)
-                    : totalStake;
-                return {
-                    gameName: game.name,
-                    winningNumber: settlement.status === 'NO_RESULT_REFUNDED' ? 'REFUNDED' : settlement.winningNumber,
-                    totalStake,
-                    dealerCommission: dComm,
-                    netCollection: netColl,
-                    totalPayouts: Number(settlement.totalPaidOut) || 0,
-                    savedToSecret: Number(settlement.unclaimedRetained) || 0,
-                    carryoverUsed: Number(settlement.carryoverUsed) || 0,
-                    refundedAmount: Number(settlement.refundedAmount) || 0,
-                    totalDealerProfit: dComm,
-                    totalCommissions: Number(settlement.commissionAmount) || 0,
-                    netProfit: Math.round(((Number(settlement.commissionAmount) || 0) + (Number(settlement.unclaimedRetained) || 0)) * 100) / 100
-                };
+                settlementRowsForTotals.push(settlement);
+                return buildSettledRowMetrics(settlement);
             }
 
             const gameBets = currentBets.filter(b => b.gameId === game.id);
-            const totalStake = Math.round(gameBets.reduce((s, b) => s + b.totalAmount, 0) * 100) / 100;
+            const totalStake = Math.round(gameBets.reduce((s, b) => s + (Number(b.totalAmount) || 0), 0) * 100) / 100;
             const dComm = Math.round(gameBets.reduce((s, b) => s + (Number(b.dealerCommission) || 0), 0) * 100) / 100;
             const netColl = Math.max(0, Math.round((totalStake - dComm) * 100) / 100);
-            const houseCommission = Math.round(netColl * 0.10 * 100) / 100;
-            const winnerPool = Math.round((netColl - houseCommission) * 100) / 100;
-            let payouts = 0;
-            let savedToSecret = 0;
-            if (game.winningNumber && !game.winningNumber.endsWith('_')) {
-                payouts = computeCandidatePayoutForGame(game.name, game.winningNumber, gameBets, allUsers).totalRequiredPayout;
-                savedToSecret = Math.max(0, Math.round((winnerPool - payouts) * 100) / 100);
-            }
+            const projCommission = Math.round(netColl * 0.10 * 100) / 100;
+            const projWinnerPool = Math.round((netColl - projCommission) * 100) / 100;
             return {
                 gameName: game.name,
                 winningNumber: game.winningNumber || 'PENDING',
+                status: game.drawStatus || 'PENDING',
+                isSettled: false,
                 totalStake,
                 dealerCommission: dComm,
                 netCollection: netColl,
-                totalPayouts: payouts,
-                savedToSecret,
+                winnerPoolAmount: 0,
+                totalPayouts: 0,
+                savedToSecret: 0,
+                unclaimedWinnerPool: 0,
                 carryoverUsed: 0,
                 refundedAmount: 0,
                 totalDealerProfit: dComm,
-                totalCommissions: houseCommission,
-                netProfit: Math.round((houseCommission + savedToSecret) * 100) / 100
+                totalCommissions: 0,
+                projectedCommission: projCommission,
+                projectedWinnerPool: projWinnerPool,
+                winnersCount: 0,
+                netProfit: 0,
+                netRetained: 0
             };
         });
     }
 
-    const totals = summary.reduce((t, g) => {
-        t.totalStake = Math.round((t.totalStake + g.totalStake) * 100) / 100;
-        t.totalPayouts = Math.round((t.totalPayouts + g.totalPayouts) * 100) / 100;
-        t.totalSavedToSecret = Math.round((t.totalSavedToSecret + g.savedToSecret) * 100) / 100;
-        t.totalDealerProfit = Math.round((t.totalDealerProfit + g.totalDealerProfit) * 100) / 100;
-        t.totalCommissions = Math.round((t.totalCommissions + g.totalCommissions) * 100) / 100;
-        t.netProfit = Math.round((t.netProfit + g.netProfit) * 100) / 100;
-        return t;
-    }, {
-        totalStake: 0,
+    const settlementAgg = aggregateSettlementPoolTotals(settlementRowsForTotals);
+    const totalStake = Math.round(summary.reduce((sum, g) => sum + (Number(g.totalStake) || 0), 0) * 100) / 100;
+    const totalDealerProfit = Math.round(summary.reduce((sum, g) => sum + (Number(g.dealerCommission) || 0), 0) * 100) / 100;
+    const totalNetCollection = Math.round(summary.reduce((sum, g) => sum + (Number(g.netCollection) || 0), 0) * 100) / 100;
+    const totalProjectedCommission = Math.round(summary.reduce((sum, g) => sum + (g.isSettled ? 0 : (Number(g.projectedCommission) || 0)), 0) * 100) / 100;
+    const totalProjectedWinnerPool = Math.round(summary.reduce((sum, g) => sum + (g.isSettled ? 0 : (Number(g.projectedWinnerPool) || 0)), 0) * 100) / 100;
+
+    const totals = {
+        totalStake: Math.max(totalStake, totalPlayedAmount),
         totalPlayedAmount,
-        totalPayouts: 0,
-        totalSavedToSecret: 0,
-        totalDealerProfit: 0,
-        totalCommissions: 0,
-        totalDealerCommissions,
+        totalPayouts: settlementAgg.totalPaidOut,
+        totalWinnerPool: settlementAgg.totalWinnerPool,
+        totalSavedToSecret: settlementAgg.totalUnclaimedRetained,
+        totalUnclaimedPool: settlementAgg.totalUnclaimedRetained,
+        totalCarryoverUsed: settlementAgg.totalCarryoverUsed,
+        totalRefunded: settlementAgg.totalRefunded,
+        totalDealerProfit,
+        totalDealerCommissions: Math.max(totalDealerProfit, totalDealerCommissions),
+        totalNetCollection,
+        totalCommissions: settlementAgg.totalCommission,
+        totalProjectedCommission,
+        totalProjectedWinnerPool,
         totalUserCommissions,
-        netProfit: 0,
+        netProfit: settlementAgg.netRetained,
+        netRetained: settlementAgg.netRetained,
+        settledGamesCount: settlementAgg.settledGamesCount,
         mainWalletBalance,
         secondWallet,
         gameCollectionWallet: secondWallet,
@@ -2093,11 +2198,7 @@ const getFinancialSummary = (filter = {}) => {
         transferableBalance,
         totalGameWalletTransferred,
         totalCommissionTransferred
-    });
-
-    if (totals.totalStake < totalPlayedAmount) {
-        totals.totalStake = totalPlayedAmount;
-    }
+    };
 
     return {
         games: summary.sort((a, b) => a.gameName.localeCompare(b.gameName)),
@@ -2154,9 +2255,26 @@ const getSecondWalletReport = (filter = {}) => {
         };
     });
 
-    const settlements = range.isArchiveQuery
+    const rawSettlements = range.isArchiveQuery
         ? db.prepare('SELECT * FROM game_settlements WHERE settledAt >= ? AND settledAt <= ? ORDER BY settledAt DESC').all(range.startIso, range.endIso)
         : db.prepare('SELECT * FROM game_settlements WHERE cycleKey = ? ORDER BY settledAt DESC').all(activeCycleKey);
+
+    const settlements = rawSettlements.map(s => {
+        const metrics = buildSettledRowMetrics(s);
+        return {
+            ...s,
+            totalCollection: metrics.totalStake,
+            dealerCommission: metrics.dealerCommission,
+            netCollection: metrics.netCollection,
+            commissionAmount: metrics.totalCommissions,
+            winnerPoolAmount: metrics.winnerPoolAmount,
+            totalPaidOut: metrics.totalPayouts,
+            unclaimedRetained: metrics.unclaimedWinnerPool,
+            carryoverUsed: metrics.carryoverUsed,
+            refundedAmount: metrics.refundedAmount,
+            netRetained: metrics.netRetained
+        };
+    });
 
     const payoutRecords = (range.isArchiveQuery
         ? db.prepare('SELECT * FROM payout_records WHERE settledAt >= ? AND settledAt <= ? ORDER BY settledAt DESC').all(range.startIso, range.endIso)
@@ -2190,47 +2308,16 @@ const getSecondWalletReport = (filter = {}) => {
         ? db.prepare('SELECT * FROM draw_audits WHERE generatedAt >= ? AND generatedAt <= ? ORDER BY generatedAt DESC').all(range.startIso, range.endIso)
         : db.prepare('SELECT * FROM draw_audits WHERE cycleKey = ? ORDER BY generatedAt DESC').all(activeCycleKey);
 
-    const totals = settlements.reduce((acc, s) => {
-        const sTotal = Number(s.totalCollection) || 0;
-        const sDealer = Number(s.dealerCommission) || 0;
-        const sNet = Number(s.netCollection) > 0 || sDealer > 0 ? Math.max(0, Math.round((sTotal - sDealer) * 100) / 100) : sTotal;
-        acc.totalCollected = Math.round((acc.totalCollected + sTotal) * 100) / 100;
-        acc.totalDealerCommission = Math.round((acc.totalDealerCommission + sDealer) * 100) / 100;
-        acc.totalNetCollection = Math.round((acc.totalNetCollection + sNet) * 100) / 100;
-        acc.totalCommission = Math.round((acc.totalCommission + (Number(s.commissionAmount) || 0)) * 100) / 100;
-        acc.totalPaidOut = Math.round((acc.totalPaidOut + (Number(s.totalPaidOut) || 0)) * 100) / 100;
-        acc.totalUnclaimedRetained = Math.round((acc.totalUnclaimedRetained + (Number(s.unclaimedRetained) || 0)) * 100) / 100;
-        acc.totalCarryoverUsed = Math.round((acc.totalCarryoverUsed + (Number(s.carryoverUsed) || 0)) * 100) / 100;
-        acc.totalRefunded = Math.round((acc.totalRefunded + (Number(s.refundedAmount) || 0)) * 100) / 100;
-        return acc;
-    }, {
-        totalCollected: 0,
-        totalDealerCommission: 0,
-        totalNetCollection: 0,
-        totalCommission: 0,
-        totalPaidOut: 0,
-        totalUnclaimedRetained: 0,
-        totalCarryoverUsed: 0,
-        totalRefunded: 0,
+    const periodAgg = aggregateSettlementPoolTotals(settlements);
+    const totals = {
+        ...periodAgg,
         totalGameWalletTransferred: Math.round((Number(gameTransfersRange?.total) || 0) * 100) / 100,
         totalCommissionTransferred: Math.round((Number(commTransfersRange?.total) || 0) * 100) / 100,
-        settledGamesCount: settlements.length,
         payoutRecordsCount: payoutRecords.length
-    });
+    };
 
-    const allTimeAgg = db.prepare(`
-        SELECT
-            COALESCE(SUM(totalCollection), 0) as totalCollected,
-            COALESCE(SUM(dealerCommission), 0) as totalDealerCommission,
-            COALESCE(SUM(CASE WHEN COALESCE(netCollection, 0) > 0 OR COALESCE(dealerCommission, 0) > 0 THEN netCollection ELSE totalCollection END), 0) as totalNetCollection,
-            COALESCE(SUM(commissionAmount), 0) as totalCommission,
-            COALESCE(SUM(totalPaidOut), 0) as totalPaidOut,
-            COALESCE(SUM(unclaimedRetained), 0) as totalUnclaimedRetained,
-            COALESCE(SUM(carryoverUsed), 0) as totalCarryoverUsed,
-            COALESCE(SUM(refundedAmount), 0) as totalRefunded,
-            COUNT(*) as settledGamesCount
-        FROM game_settlements
-    `).get();
+    const allSettlements = db.prepare('SELECT * FROM game_settlements').all();
+    const allTimeAgg = aggregateSettlementPoolTotals(allSettlements);
 
     return {
         secondWalletBalance,
@@ -2244,17 +2331,9 @@ const getSecondWalletReport = (filter = {}) => {
         cycleKey: range.cycleKey || null,
         totals,
         allTimeTotals: {
-            totalCollected: Math.round((Number(allTimeAgg?.totalCollected) || 0) * 100) / 100,
-            totalDealerCommission: Math.round((Number(allTimeAgg?.totalDealerCommission) || 0) * 100) / 100,
-            totalNetCollection: Math.round((Number(allTimeAgg?.totalNetCollection) || 0) * 100) / 100,
-            totalCommission: Math.round((Number(allTimeAgg?.totalCommission) || 0) * 100) / 100,
-            totalPaidOut: Math.round((Number(allTimeAgg?.totalPaidOut) || 0) * 100) / 100,
-            totalUnclaimedRetained: Math.round((Number(allTimeAgg?.totalUnclaimedRetained) || 0) * 100) / 100,
-            totalCarryoverUsed: Math.round((Number(allTimeAgg?.totalCarryoverUsed) || 0) * 100) / 100,
-            totalRefunded: Math.round((Number(allTimeAgg?.totalRefunded) || 0) * 100) / 100,
+            ...allTimeAgg,
             totalGameWalletTransferred: Math.round((Number(allTimeGameTransferred?.total) || 0) * 100) / 100,
-            totalCommissionTransferred: Math.round((Number(allTimeCommTransferred?.total) || 0) * 100) / 100,
-            settledGamesCount: Number(allTimeAgg?.settledGamesCount) || 0
+            totalCommissionTransferred: Math.round((Number(allTimeCommTransferred?.total) || 0) * 100) / 100
         },
         activeGameCollections,
         settlements,
