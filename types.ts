@@ -25,6 +25,7 @@ export type SecondWalletTxType =
   | 'COMMISSION'
   | 'WINNER_PAYOUT'
   | 'UNCLAIMED_RETENTION'
+  | 'CARRYOVER_USED'
   | 'REFUND'
   | 'TRANSFER_TO_MAIN';
 
@@ -156,6 +157,25 @@ export interface DrawAudit {
   generatedAt: string;
 }
 
+export interface WalletLedgerSummary {
+  openingBalance: number;
+  totalCredits: number;
+  totalDebits: number;
+  closingBalance: number;
+  totalCollections?: number;
+  totalPayouts?: number;
+  totalCommissionDebits?: number;
+  totalCommissionEarned?: number;
+  totalRefundDebits?: number;
+  totalRefundCredits?: number;
+  totalTransfersToMain?: number;
+  totalCarryoverUsed?: number;
+  totalUnclaimedInfo?: number;
+  fromGameWallet?: number;
+  fromCommissionWallet?: number;
+  reconciled: boolean;
+}
+
 export interface SecondWalletReport {
   secondWalletBalance: number;
   gameCollectionWalletBalance?: number;
@@ -200,6 +220,11 @@ export interface SecondWalletReport {
     totalGameWalletTransferred?: number;
     totalCommissionTransferred?: number;
     settledGamesCount: number;
+  };
+  walletLedgers?: {
+    gameCollection: WalletLedgerSummary;
+    commission: WalletLedgerSummary;
+    mainAdmin: WalletLedgerSummary;
   };
   activeGameCollections: ActiveGameCollectionRow[];
   settlements: GameSettlement[];

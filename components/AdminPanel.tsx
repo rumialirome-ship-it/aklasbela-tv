@@ -1443,6 +1443,7 @@ const AdminPanel: React.FC<any> = ({
                                     <option value="COMMISSION">10% Commission</option>
                                     <option value="WINNER_PAYOUT">Winner Payouts</option>
                                     <option value="UNCLAIMED_RETENTION">Unclaimed Retained</option>
+                                    <option value="CARRYOVER_USED">Carryover Used (Info)</option>
                                     <option value="REFUND">No-Result Refunds</option>
                                     <option value="TRANSFER_TO_MAIN">Main Transfers</option>
                                 </select>
@@ -1735,8 +1736,58 @@ const AdminPanel: React.FC<any> = ({
                     {/* 4. COMPLETE GAME COLLECTION WALLET TRANSACTION HISTORY */}
                     {secondReportSubTab === 'transactions' && (
                         <div className="bg-slate-900/40 rounded-[2.5rem] border border-white/5 overflow-hidden">
-                            <div className="p-6 sm:p-8 border-b border-white/5">
-                                <h3 className="text-sm font-black text-white uppercase tracking-widest">Game Collection Wallet Transaction History</h3>
+                            <div className="p-6 sm:p-8 border-b border-white/5 space-y-4">
+                                <div className="flex flex-wrap items-center justify-between gap-2">
+                                    <h3 className="text-sm font-black text-white uppercase tracking-widest">Game Collection Wallet Transaction History</h3>
+                                    {secondWalletReport?.walletLedgers?.gameCollection && (
+                                        <span className={`px-2.5 py-1 rounded-full text-[9px] font-black uppercase tracking-widest border ${
+                                            secondWalletReport.walletLedgers.gameCollection.reconciled
+                                                ? 'bg-emerald-500/10 text-emerald-400 border-emerald-500/20'
+                                                : 'bg-red-500/10 text-red-400 border-red-500/20'
+                                        }`}>
+                                            {secondWalletReport.walletLedgers.gameCollection.reconciled ? 'Ledger Reconciled' : 'Check Ledger'}
+                                        </span>
+                                    )}
+                                </div>
+                                {secondWalletReport?.walletLedgers?.gameCollection && (() => {
+                                    const gwl = secondWalletReport.walletLedgers.gameCollection;
+                                    return (
+                                        <div className="grid grid-cols-2 sm:grid-cols-4 lg:grid-cols-8 gap-2.5 font-mono text-[11px] tabular-nums">
+                                            <div className="bg-slate-950/70 border border-white/5 rounded-xl p-3">
+                                                <span className="block text-[9px] text-slate-500 uppercase">Opening Bal</span>
+                                                <strong className="text-slate-200">PKR {gwl.openingBalance.toLocaleString(undefined, { minimumFractionDigits: 2, maximumFractionDigits: 2 })}</strong>
+                                            </div>
+                                            <div className="bg-slate-950/70 border border-white/5 rounded-xl p-3">
+                                                <span className="block text-[9px] text-slate-500 uppercase">Credits (+)</span>
+                                                <strong className="text-emerald-400">+{gwl.totalCredits.toLocaleString(undefined, { minimumFractionDigits: 2, maximumFractionDigits: 2 })}</strong>
+                                            </div>
+                                            <div className="bg-slate-950/70 border border-white/5 rounded-xl p-3">
+                                                <span className="block text-[9px] text-slate-500 uppercase">Debits (−)</span>
+                                                <strong className="text-red-400">−{gwl.totalDebits.toLocaleString(undefined, { minimumFractionDigits: 2, maximumFractionDigits: 2 })}</strong>
+                                            </div>
+                                            <div className="bg-slate-950/70 border border-white/5 rounded-xl p-3">
+                                                <span className="block text-[9px] text-slate-500 uppercase">Payouts</span>
+                                                <strong className="text-emerald-300">−{(gwl.totalPayouts ?? 0).toLocaleString(undefined, { minimumFractionDigits: 2, maximumFractionDigits: 2 })}</strong>
+                                            </div>
+                                            <div className="bg-slate-950/70 border border-white/5 rounded-xl p-3">
+                                                <span className="block text-[9px] text-slate-500 uppercase">10% to Comm</span>
+                                                <strong className="text-amber-400">−{(gwl.totalCommissionDebits ?? 0).toLocaleString(undefined, { minimumFractionDigits: 2, maximumFractionDigits: 2 })}</strong>
+                                            </div>
+                                            <div className="bg-slate-950/70 border border-white/5 rounded-xl p-3">
+                                                <span className="block text-[9px] text-slate-500 uppercase">Refunds (Net)</span>
+                                                <strong className="text-cyan-300">−{(gwl.totalRefundDebits ?? 0).toLocaleString(undefined, { minimumFractionDigits: 2, maximumFractionDigits: 2 })}</strong>
+                                            </div>
+                                            <div className="bg-slate-950/70 border border-white/5 rounded-xl p-3">
+                                                <span className="block text-[9px] text-slate-500 uppercase">Carryover (Info)</span>
+                                                <strong className="text-amber-300">{(gwl.totalCarryoverUsed ?? 0).toLocaleString(undefined, { minimumFractionDigits: 2, maximumFractionDigits: 2 })}</strong>
+                                            </div>
+                                            <div className="bg-slate-950/70 border border-sky-500/20 rounded-xl p-3">
+                                                <span className="block text-[9px] text-sky-400 uppercase">Closing Bal</span>
+                                                <strong className="text-sky-300">PKR {gwl.closingBalance.toLocaleString(undefined, { minimumFractionDigits: 2, maximumFractionDigits: 2 })}</strong>
+                                            </div>
+                                        </div>
+                                    );
+                                })()}
                             </div>
                             <div className="overflow-x-auto no-scrollbar">
                                 <table className="w-full text-left font-mono text-[11px]">
@@ -1761,6 +1812,7 @@ const AdminPanel: React.FC<any> = ({
                                                         tx.txType === 'COMMISSION' ? 'bg-amber-500/10 text-amber-400 border border-amber-500/20' :
                                                         tx.txType === 'WINNER_PAYOUT' ? 'bg-emerald-500/10 text-emerald-400 border border-emerald-500/20' :
                                                         tx.txType === 'UNCLAIMED_RETENTION' ? 'bg-purple-500/10 text-purple-400 border border-purple-500/20' :
+                                                        tx.txType === 'CARRYOVER_USED' ? 'bg-amber-500/10 text-amber-300 border border-amber-500/20' :
                                                         tx.txType === 'REFUND' ? 'bg-cyan-500/10 text-cyan-300 border border-cyan-500/20' :
                                                         'bg-red-500/10 text-red-400 border border-red-500/20'
                                                     }`}>
@@ -3411,8 +3463,39 @@ const AdminPanel: React.FC<any> = ({
                                 : ((dealers || []).find((d: Dealer) => d.id === viewingLedger?.id)?.ledger || viewingLedger?.ledger || []);
                         const rows = ledgerDate ? (archiveAccountLedger || []) : liveRows;
                         const reversedRows = [...rows].reverse();
+                        const totalCredits = Math.round(rows.reduce((s: number, e: LedgerEntry) => s + (Number(e.credit) || 0), 0) * 100) / 100;
+                        const totalDebits = Math.round(rows.reduce((s: number, e: LedgerEntry) => s + (Number(e.debit) || 0), 0) * 100) / 100;
+                        const fallbackMain = !ledgerDate ? secondWalletReport?.walletLedgers?.mainAdmin : undefined;
+                        const currentBalFallback = viewingLedger?.type === 'admin' ? Number(mainAdminWalletBalance) : 0;
+                        const openingBal = rows.length > 0
+                            ? Math.round(((Number(rows[0].balance) || 0) + (Number(rows[0].debit) || 0) - (Number(rows[0].credit) || 0)) * 100) / 100
+                            : (fallbackMain?.openingBalance ?? currentBalFallback);
+                        const closingBal = rows.length > 0
+                            ? Math.round((Number(rows[rows.length - 1].balance) || 0) * 100) / 100
+                            : (fallbackMain?.closingBalance ?? currentBalFallback);
 
                         return (
+                            <div className="space-y-3">
+                                {viewingLedger?.type === 'admin' && (
+                                    <div className="grid grid-cols-2 sm:grid-cols-4 gap-2.5 font-mono text-[11px] tabular-nums">
+                                        <div className="bg-slate-950/70 border border-white/10 rounded-xl p-3">
+                                            <span className="block text-[9px] text-slate-500 uppercase">Opening Bal</span>
+                                            <strong className="text-slate-200">PKR {openingBal.toLocaleString(undefined, { minimumFractionDigits: 2, maximumFractionDigits: 2 })}</strong>
+                                        </div>
+                                        <div className="bg-slate-950/70 border border-white/10 rounded-xl p-3">
+                                            <span className="block text-[9px] text-slate-500 uppercase">Credits (+)</span>
+                                            <strong className="text-emerald-400">+{totalCredits.toLocaleString(undefined, { minimumFractionDigits: 2, maximumFractionDigits: 2 })}</strong>
+                                        </div>
+                                        <div className="bg-slate-950/70 border border-white/10 rounded-xl p-3">
+                                            <span className="block text-[9px] text-slate-500 uppercase">Debits (−)</span>
+                                            <strong className="text-red-400">−{totalDebits.toLocaleString(undefined, { minimumFractionDigits: 2, maximumFractionDigits: 2 })}</strong>
+                                        </div>
+                                        <div className="bg-slate-950/70 border border-white/20 rounded-xl p-3">
+                                            <span className="block text-[9px] text-slate-400 uppercase">Closing Bal</span>
+                                            <strong className="text-white">PKR {closingBal.toLocaleString(undefined, { minimumFractionDigits: 2, maximumFractionDigits: 2 })}</strong>
+                                        </div>
+                                    </div>
+                                )}
                             <div className="bg-slate-950/50 rounded-2xl sm:rounded-3xl border border-white/5 overflow-hidden">
                                 {/* Mobile list */}
                                 <div className="md:hidden divide-y divide-white/5 font-mono text-[11px] tabular-nums">
@@ -3480,6 +3563,7 @@ const AdminPanel: React.FC<any> = ({
                                     </table>
                                 </div>
                             </div>
+                            </div>
                         );
                     })()}
                 </div>
@@ -3532,8 +3616,34 @@ const AdminPanel: React.FC<any> = ({
                         const txList = secondWalletDate
                             ? (secondWalletReport?.transactions || [])
                             : (secondWalletReport?.transactions || [...(admin?.secretLedger || [])].reverse());
+                        const swSummary = secondWalletReport?.walletLedgers?.gameCollection;
+                        const swCredits = swSummary?.totalCredits ?? Math.round(txList.reduce((s: number, e: any) => s + (Number(e.credit) || 0), 0) * 100) / 100;
+                        const swDebits = swSummary?.totalDebits ?? Math.round(txList.reduce((s: number, e: any) => s + (Number(e.debit) || 0), 0) * 100) / 100;
+                        const swOpening = swSummary?.openingBalance ?? (txList.length > 0
+                            ? Math.round(((Number(txList[txList.length - 1].balance) || 0) + (Number(txList[txList.length - 1].debit) || 0) - (Number(txList[txList.length - 1].credit) || 0)) * 100) / 100
+                            : Number(secondWalletBalance));
+                        const swClosing = swSummary?.closingBalance ?? (txList.length > 0 ? Number(txList[0].balance) : swOpening);
 
                         return (
+                            <div className="space-y-3">
+                                <div className="grid grid-cols-2 sm:grid-cols-4 gap-2.5 font-mono text-[11px] tabular-nums">
+                                    <div className="bg-slate-950/70 border border-white/10 rounded-xl p-3">
+                                        <span className="block text-[9px] text-slate-500 uppercase">Opening Bal</span>
+                                        <strong className="text-slate-200">PKR {swOpening.toLocaleString(undefined, { minimumFractionDigits: 2, maximumFractionDigits: 2 })}</strong>
+                                    </div>
+                                    <div className="bg-slate-950/70 border border-white/10 rounded-xl p-3">
+                                        <span className="block text-[9px] text-slate-500 uppercase">Credits (+)</span>
+                                        <strong className="text-emerald-400">+{swCredits.toLocaleString(undefined, { minimumFractionDigits: 2, maximumFractionDigits: 2 })}</strong>
+                                    </div>
+                                    <div className="bg-slate-950/70 border border-white/10 rounded-xl p-3">
+                                        <span className="block text-[9px] text-slate-500 uppercase">Debits (−)</span>
+                                        <strong className="text-red-400">−{swDebits.toLocaleString(undefined, { minimumFractionDigits: 2, maximumFractionDigits: 2 })}</strong>
+                                    </div>
+                                    <div className="bg-slate-950/70 border border-sky-500/20 rounded-xl p-3">
+                                        <span className="block text-[9px] text-sky-400 uppercase">Closing Bal</span>
+                                        <strong className="text-sky-300">PKR {swClosing.toLocaleString(undefined, { minimumFractionDigits: 2, maximumFractionDigits: 2 })}</strong>
+                                    </div>
+                                </div>
                             <div className="bg-slate-950/50 rounded-2xl sm:rounded-3xl border border-white/5 overflow-hidden">
                                 {/* Mobile list */}
                                 <div className="md:hidden divide-y divide-white/5 font-mono text-[11px] tabular-nums">
@@ -3606,6 +3716,7 @@ const AdminPanel: React.FC<any> = ({
                                     </table>
                                 </div>
                             </div>
+                            </div>
                         );
                     })()}
                 </div>
@@ -3658,8 +3769,34 @@ const AdminPanel: React.FC<any> = ({
                         const commList = secondWalletDate
                             ? (secondWalletReport?.commissionTransactions || [])
                             : (secondWalletReport?.commissionTransactions || [...(admin?.commissionLedger || [])].reverse());
+                        const cwSummary = secondWalletReport?.walletLedgers?.commission;
+                        const cwCredits = cwSummary?.totalCredits ?? Math.round(commList.reduce((s: number, e: any) => s + (Number(e.credit) || 0), 0) * 100) / 100;
+                        const cwDebits = cwSummary?.totalDebits ?? Math.round(commList.reduce((s: number, e: any) => s + (Number(e.debit) || 0), 0) * 100) / 100;
+                        const cwOpening = cwSummary?.openingBalance ?? (commList.length > 0
+                            ? Math.round(((Number(commList[commList.length - 1].balance) || 0) + (Number(commList[commList.length - 1].debit) || 0) - (Number(commList[commList.length - 1].credit) || 0)) * 100) / 100
+                            : Number(commissionWalletBalance));
+                        const cwClosing = cwSummary?.closingBalance ?? (commList.length > 0 ? Number(commList[0].balance) : cwOpening);
 
                         return (
+                            <div className="space-y-3">
+                                <div className="grid grid-cols-2 sm:grid-cols-4 gap-2.5 font-mono text-[11px] tabular-nums">
+                                    <div className="bg-slate-950/70 border border-white/10 rounded-xl p-3">
+                                        <span className="block text-[9px] text-slate-500 uppercase">Opening Bal</span>
+                                        <strong className="text-slate-200">PKR {cwOpening.toLocaleString(undefined, { minimumFractionDigits: 2, maximumFractionDigits: 2 })}</strong>
+                                    </div>
+                                    <div className="bg-slate-950/70 border border-white/10 rounded-xl p-3">
+                                        <span className="block text-[9px] text-slate-500 uppercase">10% Earned (+)</span>
+                                        <strong className="text-emerald-400">+{cwCredits.toLocaleString(undefined, { minimumFractionDigits: 2, maximumFractionDigits: 2 })}</strong>
+                                    </div>
+                                    <div className="bg-slate-950/70 border border-white/10 rounded-xl p-3">
+                                        <span className="block text-[9px] text-slate-500 uppercase">To Main (−)</span>
+                                        <strong className="text-red-400">−{cwDebits.toLocaleString(undefined, { minimumFractionDigits: 2, maximumFractionDigits: 2 })}</strong>
+                                    </div>
+                                    <div className="bg-slate-950/70 border border-amber-500/20 rounded-xl p-3">
+                                        <span className="block text-[9px] text-amber-400 uppercase">Closing Bal</span>
+                                        <strong className="text-amber-300">PKR {cwClosing.toLocaleString(undefined, { minimumFractionDigits: 2, maximumFractionDigits: 2 })}</strong>
+                                    </div>
+                                </div>
                             <div className="bg-slate-950/50 rounded-2xl sm:rounded-3xl border border-white/5 overflow-hidden">
                                 {/* Mobile list */}
                                 <div className="md:hidden divide-y divide-white/5 font-mono text-[11px] tabular-nums">
@@ -3731,6 +3868,7 @@ const AdminPanel: React.FC<any> = ({
                                         </tbody>
                                     </table>
                                 </div>
+                            </div>
                             </div>
                         );
                     })()}

@@ -349,11 +349,11 @@ const getAccountLedgerEntries = (id, accountType, filter = {}) => {
     const range = resolveDateFilter(filter);
     if (range.endIso) {
         return db.prepare(
-            'SELECT * FROM ledgers WHERE LOWER(accountId) = LOWER(?) AND UPPER(accountType) = ? AND timestamp >= ? AND timestamp <= ? ORDER BY timestamp ASC'
+            'SELECT * FROM ledgers WHERE LOWER(accountId) = LOWER(?) AND UPPER(accountType) = ? AND timestamp >= ? AND timestamp <= ? ORDER BY timestamp ASC, rowid ASC'
         ).all(id, expectedType, range.startIso, range.endIso);
     }
     return db.prepare(
-        'SELECT * FROM ledgers WHERE LOWER(accountId) = LOWER(?) AND UPPER(accountType) = ? AND timestamp >= ? ORDER BY timestamp ASC'
+        'SELECT * FROM ledgers WHERE LOWER(accountId) = LOWER(?) AND UPPER(accountType) = ? AND timestamp >= ? ORDER BY timestamp ASC, rowid ASC'
     ).all(id, expectedType, range.startIso);
 };
 
@@ -370,7 +370,7 @@ const findAccountById = (id, table, options = {}) => {
         if (table !== 'games') {
             const expectedType = table.slice(0, -1).toUpperCase();
             account.ledger = includeLedger
-                ? db.prepare('SELECT * FROM ledgers WHERE LOWER(accountId) = LOWER(?) AND UPPER(accountType) = ? AND timestamp >= ? ORDER BY timestamp ASC').all(id, expectedType, cycleStartISO)
+                ? db.prepare('SELECT * FROM ledgers WHERE LOWER(accountId) = LOWER(?) AND UPPER(accountType) = ? AND timestamp >= ? ORDER BY timestamp ASC, rowid ASC').all(id, expectedType, cycleStartISO)
                 : [];
             if (table === 'admins') {
                 const swBalance = Number(account.secondWallet ?? account.secretWallet) || 0;
@@ -385,10 +385,10 @@ const findAccountById = (id, table, options = {}) => {
                 account.transferableSecondWallet = Math.max(0, Math.round((swBalance - reserved) * 100) / 100);
                 account.totalCollectionToday = Math.round((Number(collectionRow?.totalCollection) || 0) * 100) / 100;
                 account.secretLedger = includeLedger
-                    ? db.prepare("SELECT * FROM second_wallet_transactions WHERE LOWER(adminId) = LOWER(?) AND timestamp >= ? ORDER BY timestamp ASC").all(id, cycleStartISO)
+                    ? db.prepare("SELECT * FROM second_wallet_transactions WHERE LOWER(adminId) = LOWER(?) AND timestamp >= ? ORDER BY timestamp ASC, rowid ASC").all(id, cycleStartISO)
                     : [];
                 account.commissionLedger = includeLedger
-                    ? db.prepare("SELECT * FROM commission_wallet_transactions WHERE LOWER(adminId) = LOWER(?) AND timestamp >= ? ORDER BY timestamp ASC").all(id, cycleStartISO)
+                    ? db.prepare("SELECT * FROM commission_wallet_transactions WHERE LOWER(adminId) = LOWER(?) AND timestamp >= ? ORDER BY timestamp ASC, rowid ASC").all(id, cycleStartISO)
                     : [];
             }
         } else {
@@ -472,7 +472,7 @@ const getAllFromTable = (table, withLedger = false) => {
         if (withLedger && table !== 'games' && table !== 'bets') {
             const expectedType = table.slice(0, -1).toUpperCase();
             const currentLedgers = db.prepare(
-                'SELECT * FROM ledgers WHERE UPPER(accountType) = ? AND timestamp >= ? ORDER BY timestamp ASC'
+                'SELECT * FROM ledgers WHERE UPPER(accountType) = ? AND timestamp >= ? ORDER BY timestamp ASC, rowid ASC'
             ).all(expectedType, cycleStartISO);
             ledgerMap = new Map();
             currentLedgers.forEach(entry => {
@@ -755,8 +755,8 @@ const getCommissionWalletTransactions = (filter = {}) => {
     if (!db) return [];
     const range = resolveDateFilter(filter);
     return range.isArchiveQuery
-        ? db.prepare('SELECT * FROM commission_wallet_transactions WHERE timestamp >= ? AND timestamp <= ? ORDER BY timestamp DESC').all(range.startIso, range.endIso)
-        : db.prepare('SELECT * FROM commission_wallet_transactions WHERE timestamp >= ? ORDER BY timestamp DESC').all(range.startIso);
+        ? db.prepare('SELECT * FROM commission_wallet_transactions WHERE timestamp >= ? AND timestamp <= ? ORDER BY timestamp DESC, rowid DESC').all(range.startIso, range.endIso)
+        : db.prepare('SELECT * FROM commission_wallet_transactions WHERE timestamp >= ? ORDER BY timestamp DESC, rowid DESC').all(range.startIso);
 };
 
 const getMatchingNumbersAndStakeForBet = (bet, game) => {
@@ -1087,8 +1087,22 @@ const settleGamePayoutsInternal = (gameId, verifiedBy = 'Guru') => {
             gameName: game.name,
             settlementId,
             txType: 'UNCLAIMED_RETENTION',
-            description: `Unclaimed Winner Pool Retained: ${game.name} #${game.winningNumber}`,
+            description: `Unclaimed Winner Pool Retained (Already in Wallet): ${game.name} #${game.winningNumber}`,
             grossAmount: unclaimedRetained,
+            debit: 0,
+            credit: 0
+        });
+    }
+
+    if (carryoverUsed > 0) {
+        addSecondWalletTransaction({
+            adminId: adminRow.id,
+            gameId: game.id,
+            gameName: game.name,
+            settlementId,
+            txType: 'CARRYOVER_USED',
+            description: `Carryover Liquidity Used for Payout: ${game.name} #${game.winningNumber} (PKR ${carryoverUsed.toLocaleString()} beyond 90% pool)`,
+            grossAmount: carryoverUsed,
             debit: 0,
             credit: 0
         });
@@ -1976,7 +1990,7 @@ const buildSettledRowMetrics = (settlement) => {
 };
 
 const aggregateSettlementPoolTotals = (settlementRows) => {
-    const settled = (settlementRows || []).filter(s => s.status !== 'NO_RESULT_REFUNDED');
+    const settled = (settlementRows || []).filter(s => (s.status || 'SETTLED') === 'SETTLED');
     const refunded = (settlementRows || []).filter(s => s.status === 'NO_RESULT_REFUNDED');
     const totalCollected = Math.round((settlementRows || []).reduce((sum, s) => sum + (Number(s.totalCollection) || 0), 0) * 100) / 100;
     const totalDealerCommission = Math.round((settlementRows || []).reduce((sum, s) => sum + (Number(s.dealerCommission) || 0), 0) * 100) / 100;
@@ -2286,12 +2300,90 @@ const getSecondWalletReport = (filter = {}) => {
     });
 
     const transactions = range.isArchiveQuery
-        ? db.prepare('SELECT * FROM second_wallet_transactions WHERE timestamp >= ? AND timestamp <= ? ORDER BY timestamp DESC').all(range.startIso, range.endIso)
-        : db.prepare('SELECT * FROM second_wallet_transactions WHERE timestamp >= ? ORDER BY timestamp DESC').all(range.startIso);
+        ? db.prepare('SELECT * FROM second_wallet_transactions WHERE timestamp >= ? AND timestamp <= ? ORDER BY timestamp DESC, rowid DESC').all(range.startIso, range.endIso)
+        : db.prepare('SELECT * FROM second_wallet_transactions WHERE timestamp >= ? ORDER BY timestamp DESC, rowid DESC').all(range.startIso);
 
     const commissionTransactions = range.isArchiveQuery
-        ? db.prepare('SELECT * FROM commission_wallet_transactions WHERE timestamp >= ? AND timestamp <= ? ORDER BY timestamp DESC').all(range.startIso, range.endIso)
-        : db.prepare('SELECT * FROM commission_wallet_transactions WHERE timestamp >= ? ORDER BY timestamp DESC').all(range.startIso);
+        ? db.prepare('SELECT * FROM commission_wallet_transactions WHERE timestamp >= ? AND timestamp <= ? ORDER BY timestamp DESC, rowid DESC').all(range.startIso, range.endIso)
+        : db.prepare('SELECT * FROM commission_wallet_transactions WHERE timestamp >= ? ORDER BY timestamp DESC, rowid DESC').all(range.startIso);
+
+    const mainAdminTransactions = range.isArchiveQuery
+        ? db.prepare("SELECT * FROM ledgers WHERE UPPER(accountType) = 'ADMIN' AND LOWER(accountId) = 'guru' AND timestamp >= ? AND timestamp <= ? ORDER BY timestamp DESC, rowid DESC").all(range.startIso, range.endIso)
+        : db.prepare("SELECT * FROM ledgers WHERE UPPER(accountType) = 'ADMIN' AND LOWER(accountId) = 'guru' AND timestamp >= ? ORDER BY timestamp DESC, rowid DESC").all(range.startIso);
+
+    const round2 = (v) => Math.round((Number(v) || 0) * 100) / 100;
+    const resolvePeriodBalances = (rowsDesc, currentLiveBal, priorQuerySql, priorParams, firstEverQuerySql, firstEverParams = []) => {
+        const totalCredits = round2(rowsDesc.reduce((sum, r) => sum + (Number(r.credit) || 0), 0));
+        const totalDebits = round2(rowsDesc.reduce((sum, r) => sum + (Number(r.debit) || 0), 0));
+        let openingBalance;
+        let closingBalance;
+        if (rowsDesc.length > 0) {
+            const oldest = rowsDesc[rowsDesc.length - 1];
+            const newest = rowsDesc[0];
+            openingBalance = round2((Number(oldest.balance) || 0) + (Number(oldest.debit) || 0) - (Number(oldest.credit) || 0));
+            closingBalance = round2(Number(newest.balance) || 0);
+        } else {
+            const prior = db.prepare(priorQuerySql).get(...priorParams);
+            if (prior && prior.balance !== undefined) {
+                openingBalance = round2(prior.balance);
+            } else {
+                const firstEver = db.prepare(firstEverQuerySql).get(...firstEverParams);
+                openingBalance = firstEver
+                    ? round2((Number(firstEver.balance) || 0) + (Number(firstEver.debit) || 0) - (Number(firstEver.credit) || 0))
+                    : round2(currentLiveBal);
+            }
+            closingBalance = openingBalance;
+        }
+        const expectedClosing = round2(openingBalance + totalCredits - totalDebits);
+        const reconciled = Math.abs(expectedClosing - closingBalance) < 0.01;
+        return { openingBalance, totalCredits, totalDebits, closingBalance, reconciled };
+    };
+
+    const swBase = resolvePeriodBalances(
+        transactions,
+        secondWalletBalance,
+        'SELECT balance FROM second_wallet_transactions WHERE timestamp < ? ORDER BY timestamp DESC, rowid DESC LIMIT 1',
+        [range.startIso],
+        'SELECT balance, debit, credit FROM second_wallet_transactions ORDER BY timestamp ASC, rowid ASC LIMIT 1'
+    );
+    const commBase = resolvePeriodBalances(
+        commissionTransactions,
+        commissionWalletBalance,
+        'SELECT balance FROM commission_wallet_transactions WHERE timestamp < ? ORDER BY timestamp DESC, rowid DESC LIMIT 1',
+        [range.startIso],
+        'SELECT balance, debit, credit FROM commission_wallet_transactions ORDER BY timestamp ASC, rowid ASC LIMIT 1'
+    );
+    const mainBase = resolvePeriodBalances(
+        mainAdminTransactions,
+        mainWalletBalance,
+        "SELECT balance FROM ledgers WHERE UPPER(accountType) = 'ADMIN' AND LOWER(accountId) = 'guru' AND timestamp < ? ORDER BY timestamp DESC, rowid DESC LIMIT 1",
+        [range.startIso],
+        "SELECT balance, debit, credit FROM ledgers WHERE UPPER(accountType) = 'ADMIN' AND LOWER(accountId) = 'guru' ORDER BY timestamp ASC, rowid ASC LIMIT 1"
+    );
+
+    const walletLedgers = {
+        gameCollection: {
+            ...swBase,
+            totalCollections: round2(transactions.filter(t => t.txType === 'COLLECTION').reduce((s, t) => s + (Number(t.credit) || 0), 0)),
+            totalPayouts: round2(transactions.filter(t => t.txType === 'WINNER_PAYOUT').reduce((s, t) => s + (Number(t.debit) || 0), 0)),
+            totalCommissionDebits: round2(transactions.filter(t => t.txType === 'COMMISSION').reduce((s, t) => s + (Number(t.debit) || 0), 0)),
+            totalRefundDebits: round2(transactions.filter(t => t.txType === 'REFUND').reduce((s, t) => s + (Number(t.debit) || 0), 0)),
+            totalRefundCredits: round2(transactions.filter(t => t.txType === 'REFUND').reduce((s, t) => s + (Number(t.credit) || 0), 0)),
+            totalTransfersToMain: round2(transactions.filter(t => t.txType === 'TRANSFER_TO_MAIN').reduce((s, t) => s + (Number(t.debit) || 0), 0)),
+            totalCarryoverUsed: round2(transactions.filter(t => t.txType === 'CARRYOVER_USED').reduce((s, t) => s + (Number(t.grossAmount) || 0), 0)),
+            totalUnclaimedInfo: round2(transactions.filter(t => t.txType === 'UNCLAIMED_RETENTION').reduce((s, t) => s + (Number(t.grossAmount) || 0), 0))
+        },
+        commission: {
+            ...commBase,
+            totalCommissionEarned: round2(commissionTransactions.filter(t => t.txType === 'COMMISSION_EARNED').reduce((s, t) => s + (Number(t.credit) || 0), 0)),
+            totalTransfersToMain: round2(commissionTransactions.filter(t => t.txType === 'TRANSFER_TO_MAIN').reduce((s, t) => s + (Number(t.debit) || 0), 0))
+        },
+        mainAdmin: {
+            ...mainBase,
+            fromGameWallet: round2(mainAdminTransactions.filter(t => String(t.description || '').toLowerCase().includes('game collection wallet') || String(t.description || '').toLowerCase().includes('second wallet')).reduce((s, t) => s + (Number(t.credit) || 0), 0)),
+            fromCommissionWallet: round2(mainAdminTransactions.filter(t => String(t.description || '').toLowerCase().includes('commission wallet')).reduce((s, t) => s + (Number(t.credit) || 0), 0))
+        }
+    };
 
     const gameTransfersRange = range.isArchiveQuery
         ? db.prepare("SELECT COALESCE(SUM(debit), 0) as total FROM second_wallet_transactions WHERE txType = 'TRANSFER_TO_MAIN' AND timestamp >= ? AND timestamp <= ?").get(range.startIso, range.endIso)
@@ -2335,6 +2427,7 @@ const getSecondWalletReport = (filter = {}) => {
             totalGameWalletTransferred: Math.round((Number(allTimeGameTransferred?.total) || 0) * 100) / 100,
             totalCommissionTransferred: Math.round((Number(allTimeCommTransferred?.total) || 0) * 100) / 100
         },
+        walletLedgers,
         activeGameCollections,
         settlements,
         payoutRecords,
