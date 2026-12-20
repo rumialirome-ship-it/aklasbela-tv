@@ -163,7 +163,8 @@ app.get('/api/admin/data', authMiddleware, (req, res) => {
         users: database.getAllFromTable('users', true),
         bets: database.getAllFromTable('bets'),
         limits: database.getAllNumberLimits(),
-        cycleWindow: database.getActiveCycleWindow()
+        cycleWindow: database.getActiveCycleWindow(),
+        userRequests: database.getUserChangeRequests()
     });
 });
 
@@ -174,7 +175,8 @@ app.get('/api/dealer/data', authMiddleware, (req, res) => {
         account: database.findAccountById(req.user.id, 'dealers'),
         users: database.findUsersByDealerId(req.user.id),
         bets: database.findBetsByDealerId(req.user.id),
-        cycleWindow: database.getActiveCycleWindow()
+        cycleWindow: database.getActiveCycleWindow(),
+        userRequests: database.getUserChangeRequests({ dealerId: req.user.id })
     });
 });
 
@@ -285,6 +287,30 @@ app.put('/api/admin/users/:id', authMiddleware, (req, res) => {
         const user = database.updateUserByAdmin(req.body, req.params.id);
         res.json(user);
     } catch (e) { res.status(e.status || 500).json({ message: e.message }); }
+});
+
+app.get('/api/admin/user-requests', authMiddleware, (req, res) => {
+    if (req.user.role !== 'ADMIN') return res.status(403).end();
+    try {
+        const requests = database.getUserChangeRequests({ status: req.query.status, dealerId: req.query.dealerId });
+        res.json({ requests });
+    } catch (e) { res.status(e.status || 500).json({ message: e.message }); }
+});
+
+app.post('/api/admin/user-requests/:id/approve', authMiddleware, (req, res) => {
+    if (req.user.role !== 'ADMIN') return res.status(403).end();
+    try {
+        const result = database.approveUserChangeRequest(req.params.id, req.user.id, req.body?.adminNote || '');
+        res.json({ success: true, ...result, message: 'Request approved and applied.' });
+    } catch (e) { res.status(e.status || 400).json({ message: e.message }); }
+});
+
+app.post('/api/admin/user-requests/:id/reject', authMiddleware, (req, res) => {
+    if (req.user.role !== 'ADMIN') return res.status(403).end();
+    try {
+        const request = database.rejectUserChangeRequest(req.params.id, req.user.id, req.body?.adminNote || '');
+        res.json({ success: true, request, message: 'Request rejected.' });
+    } catch (e) { res.status(e.status || 400).json({ message: e.message }); }
 });
 
 app.post('/api/admin/topup/dealer', authMiddleware, (req, res) => {
@@ -493,29 +519,50 @@ app.put('/api/admin/games/:id', authMiddleware, (req, res) => {
 });
 
 // --- DEALER MANAGEMENT ---
+app.get('/api/dealer/user-requests', authMiddleware, (req, res) => {
+    if (req.user.role !== 'DEALER') return res.status(403).end();
+    try {
+        const requests = database.getUserChangeRequests({ dealerId: req.user.id, status: req.query.status });
+        res.json({ requests });
+    } catch (e) { res.status(e.status || 500).json({ message: e.message }); }
+});
+
+app.post('/api/dealer/user-requests/:id/cancel', authMiddleware, (req, res) => {
+    if (req.user.role !== 'DEALER') return res.status(403).end();
+    try {
+        const request = database.cancelUserChangeRequest(req.params.id, req.user.id);
+        res.json({ success: true, request, message: 'Pending request cancelled.' });
+    } catch (e) { res.status(e.status || 400).json({ message: e.message }); }
+});
+
 app.post('/api/dealer/users', authMiddleware, (req, res) => {
     if (req.user.role !== 'DEALER') return res.status(403).end();
     const { userData, initialDeposit } = req.body || {};
     try {
-        const user = database.createUser(userData, req.user.id, initialDeposit);
-        res.status(201).json(user);
+        const request = database.submitCreateUserRequest(userData, req.user.id, initialDeposit);
+        res.status(202).json({
+            status: 'PENDING_APPROVAL',
+            request,
+            message: 'New user request sent to Admin for approval.'
+        });
     } catch (e) { res.status(e.status || 500).json({ message: e.message }); }
 });
 
 app.put('/api/dealer/users/:id', authMiddleware, (req, res) => {
     if (req.user.role !== 'DEALER') return res.status(403).end();
     try {
-        const user = database.updateUser(req.body || {}, req.params.id, req.user.id);
-        res.json(user);
+        const request = database.submitUpdateUserRequest(req.body || {}, req.params.id, req.user.id);
+        res.status(202).json({
+            status: 'PENDING_APPROVAL',
+            request,
+            message: 'User edit request sent to Admin for approval.'
+        });
     } catch (e) { res.status(e.status || 500).json({ message: e.message }); }
 });
 
 app.delete('/api/dealer/users/:id', authMiddleware, (req, res) => {
     if (req.user.role !== 'DEALER') return res.status(403).end();
-    try {
-        database.deleteUserByDealer(req.params.id, req.user.id);
-        res.json({ success: true });
-    } catch (e) { res.status(e.status || 500).json({ message: e.message }); }
+    return res.status(403).json({ message: 'User deletion is disabled in the Dealer Panel.' });
 });
 
 app.post('/api/dealer/topup/user', authMiddleware, (req, res) => {

@@ -332,3 +332,35 @@ export interface NumberLimit {
   numberValue: string;
   limitAmount: number;
 }
+
+export type UserChangeRequestStatus = 'PENDING' | 'APPROVED' | 'REJECTED' | 'CANCELLED';
+
+export interface UserChangeRequestPayload {
+  id?: string;
+  name?: string;
+  area?: string;
+  contact?: string;
+  commissionRate?: number;
+  initialDeposit?: number;
+  passwordSet?: boolean;
+  passwordChanged?: boolean;
+  prizeRates?: PrizeRates;
+  betLimits?: BetLimits;
+  avatarUrl?: string;
+}
+
+export interface UserChangeRequest {
+  id: string;
+  requestType: 'CREATE_USER' | 'UPDATE_USER';
+  dealerId: string;
+  dealerName?: string | null;
+  targetUserId: string;
+  payload: UserChangeRequestPayload;
+  previousData?: UserChangeRequestPayload | null;
+  status: UserChangeRequestStatus;
+  adminNote?: string | null;
+  reviewedBy?: string | null;
+  createdAt: string;
+  reviewedAt?: string | null;
+}
+

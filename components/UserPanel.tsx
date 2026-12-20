@@ -1,30 +1,17 @@
 
-import React, { useState, useEffect, useCallback, useMemo } from 'react';
+import React, { useState, useEffect, useLayoutEffect, useCallback, useMemo } from 'react';
 import { User, Game, SubGameType, LedgerEntry, Bet, PrizeRates } from '../types';
 import { Icons, getDynamicLogo } from '../constants';
 import { useCountdown } from '../hooks/useCountdown';
 import { useAuth } from '../hooks/useAuth';
-
-const toLocalDateString = (d: Date = new Date()) => {
-    const y = d.getFullYear();
-    const m = String(d.getMonth() + 1).padStart(2, '0');
-    const day = String(d.getDate()).padStart(2, '0');
-    return `${y}-${m}-${day}`;
-};
-
-const getTodayDateString = () => toLocalDateString(new Date());
-
-const buildDateQuery = (dateStr: string) => {
-    const [y, m, d] = dateStr.split('-').map(Number);
-    const start = new Date(y, m - 1, d, 0, 0, 0, 0);
-    const end = new Date(y, m - 1, d, 23, 59, 59, 999);
-    const params = new URLSearchParams({
-        date: dateStr,
-        startIso: start.toISOString(),
-        endIso: end.toISOString()
-    });
-    return params.toString();
-};
+import { DateRangePicker } from './DateRangePicker';
+import {
+    DateRangeFilter,
+    EMPTY_DATE_RANGE,
+    hasDateRange,
+    formatDateRangeLabel,
+    buildDateRangeQuery
+} from '../utils/dateRange';
 
 const formatTime12h = (time24: string | undefined) => {
     if (!time24 || typeof time24 !== 'string' || !time24.includes(':')) return '--:--';
@@ -881,14 +868,17 @@ const BettingGameView: React.FC<{
 const ActivityCenter: React.FC<{ bets: Bet[]; games: Game[]; user: User }> = ({ bets, games, user }) => {
     const { fetchWithAuth } = useAuth();
     const [activeTab, setActiveTab] = useState<'history' | 'ledger'>('history');
-    const [selectedDate, setSelectedDate] = useState<string>('');
+    const [dateRange, setDateRange] = useState<DateRangeFilter>(EMPTY_DATE_RANGE);
     const [search, setSearch] = useState('');
     const [archiveBets, setArchiveBets] = useState<Bet[] | null>(null);
     const [archiveLedger, setArchiveLedger] = useState<LedgerEntry[] | null>(null);
     const [isLoadingArchive, setIsLoadingArchive] = useState(false);
 
+    const isDateFiltered = hasDateRange(dateRange);
+    const dateRangeLabel = formatDateRangeLabel(dateRange);
+
     useEffect(() => {
-        if (!selectedDate) {
+        if (!isDateFiltered) {
             setArchiveBets(null);
             setArchiveLedger(null);
             return;
@@ -897,7 +887,7 @@ const ActivityCenter: React.FC<{ bets: Bet[]; games: Game[]; user: User }> = ({ 
         const loadArchive = async () => {
             setIsLoadingArchive(true);
             try {
-                const q = buildDateQuery(selectedDate);
+                const q = buildDateRangeQuery(dateRange);
                 if (activeTab === 'history') {
                     const res = await fetchWithAuth(`/api/user/bets?${q}`);
                     const data = await res.json();
@@ -922,7 +912,7 @@ const ActivityCenter: React.FC<{ bets: Bet[]; games: Game[]; user: User }> = ({ 
         };
         loadArchive();
         return () => { cancelled = true; };
-    }, [selectedDate, activeTab, fetchWithAuth]);
+    }, [dateRange, isDateFiltered, activeTab, fetchWithAuth]);
 
     const calculateBetPayout = (bet: Bet, game: Game | undefined, _userPrizeRates: PrizeRates) => {
         if (bet.settlementStatus) {
@@ -934,16 +924,16 @@ const ActivityCenter: React.FC<{ bets: Bet[]; games: Game[]; user: User }> = ({ 
 
     const filteredData = useMemo(() => {
         if (activeTab === 'history') {
-            const source = selectedDate ? (archiveBets || []) : (bets || []);
+            const source = isDateFiltered ? (archiveBets || []) : (bets || []);
             return source.filter(b => {
                 const game = games.find(g => g.id === b.gameId);
                 return !search || (game?.name || '').toLowerCase().includes(search.toLowerCase()) || (b.subGameType || '').toLowerCase().includes(search.toLowerCase());
             }).sort((a, b) => new Date(b.timestamp).getTime() - new Date(a.timestamp).getTime());
         } else {
-            const source = selectedDate ? (archiveLedger || []) : (user.ledger || []);
+            const source = isDateFiltered ? (archiveLedger || []) : (user.ledger || []);
             return [...source].sort((a, b) => new Date(b.timestamp).getTime() - new Date(a.timestamp).getTime());
         }
-    }, [activeTab, selectedDate, archiveBets, archiveLedger, bets, games, user, search]);
+    }, [activeTab, isDateFiltered, archiveBets, archiveLedger, bets, games, user, search]);
 
     const inputClass = "bg-slate-950/50 border border-white/5 rounded-xl p-2.5 text-[9px] sm:text-[10px] font-black uppercase tracking-widest text-slate-300 focus:ring-1 focus:ring-amber-500/50 outline-none transition-all w-full sm:w-auto";
 
@@ -956,17 +946,21 @@ const ActivityCenter: React.FC<{ bets: Bet[]; games: Game[]; user: User }> = ({ 
                         <ActivityTab active={activeTab === 'ledger'} onClick={() => setActiveTab('ledger')} label="Ledger" icon={Icons.bookOpen} />
                     </div>
                     <span className={`px-3 py-1 rounded-full text-[9px] font-black uppercase tracking-widest border ${
-                        selectedDate
+                        isDateFiltered
                             ? 'bg-sky-500/10 text-sky-400 border-sky-500/20'
                             : 'bg-emerald-500/10 text-emerald-400 border-emerald-500/20'
                     }`}>
-                        {selectedDate ? `Archive: ${selectedDate}` : 'Current Daily Cycle'}
+                        {isDateFiltered ? `Archive: ${dateRangeLabel}` : 'Current Daily Cycle'}
                     </span>
                 </div>
-                <div className="flex flex-col sm:flex-row flex-wrap gap-2.5 items-center w-full lg:w-auto">
-                    <div className="flex gap-2 items-center w-full sm:w-auto">
-                        <input type="date" max={getTodayDateString()} value={selectedDate} onChange={e => setSelectedDate(e.target.value)} className={inputClass} aria-label="Filter by date" />
-                    </div>
+                <div className="flex flex-col sm:flex-row flex-wrap gap-2.5 items-start sm:items-center w-full lg:w-auto">
+                    <DateRangePicker
+                        value={dateRange}
+                        onChange={setDateRange}
+                        inputClassName="bg-slate-950/60 border border-white/10 rounded-xl px-2.5 py-2 text-[10px] sm:text-xs font-bold text-slate-200 focus:ring-1 focus:ring-amber-500/50 outline-none"
+                        labelPrefix="User activity"
+                        compact
+                    />
                     <div className="flex gap-2 w-full sm:w-auto">
                         {activeTab === 'history' && (
                             <div className="relative flex-grow sm:w-44">
@@ -974,7 +968,7 @@ const ActivityCenter: React.FC<{ bets: Bet[]; games: Game[]; user: User }> = ({ 
                                 <input type="text" placeholder="Search..." value={search} onChange={e => setSearch(e.target.value)} className={inputClass + " pl-10"} />
                             </div>
                         )}
-                        <button type="button" onClick={() => { setSelectedDate(''); setSearch(''); }} className="shrink-0 px-3.5 py-2.5 rounded-xl border border-white/5 text-[9px] sm:text-[10px] font-black uppercase tracking-widest text-slate-400 hover:text-white hover:bg-white/5 transition-all">Current Cycle</button>
+                        <button type="button" onClick={() => { setDateRange(EMPTY_DATE_RANGE); setSearch(''); }} className="shrink-0 px-3.5 py-2.5 rounded-xl border border-white/5 text-[9px] sm:text-[10px] font-black uppercase tracking-widest text-slate-400 hover:text-white hover:bg-white/5 transition-all">Current Cycle</button>
                     </div>
                 </div>
             </div>
@@ -1003,13 +997,13 @@ const ActivityCenter: React.FC<{ bets: Bet[]; games: Game[]; user: User }> = ({ 
                     </thead>
                     <tbody className="divide-y divide-white/5">
                         {isLoadingArchive ? (
-                            <tr><td colSpan={6} className="py-8 sm:py-10 text-center text-amber-400 font-bold uppercase text-[9px] sm:text-[10px] tracking-widest animate-pulse">Loading entries for {selectedDate}...</td></tr>
+                            <tr><td colSpan={6} className="py-8 sm:py-10 text-center text-amber-400 font-bold uppercase text-[9px] sm:text-[10px] tracking-widest animate-pulse">Loading entries for {dateRangeLabel}...</td></tr>
                         ) : filteredData.length === 0 ? (
-                            <tr><td colSpan={6} className="py-8 sm:py-10 text-center text-slate-600 font-bold uppercase text-[9px] sm:text-[10px] tracking-widest">{selectedDate ? `No entries recorded on ${selectedDate}` : 'No entries in current daily cycle yet'}</td></tr>
+                            <tr><td colSpan={6} className="py-8 sm:py-10 text-center text-slate-600 font-bold uppercase text-[9px] sm:text-[10px] tracking-widest">{isDateFiltered ? `No entries recorded for ${dateRangeLabel}` : 'No entries in current daily cycle yet'}</td></tr>
                         ) : filteredData.map((item: any) => {
                             if (activeTab === 'history') {
                                 const game = games.find(g => g.id === item.gameId);
-                                const isRefunded = Boolean(item.isRefunded || item.settlementStatus === 'NO_RESULT_REFUNDED' || (!item.settlementStatus && !selectedDate && game?.drawStatus === 'NO_RESULT_REFUNDED'));
+                                const isRefunded = Boolean(item.isRefunded || item.settlementStatus === 'NO_RESULT_REFUNDED' || (!item.settlementStatus && !isDateFiltered && game?.drawStatus === 'NO_RESULT_REFUNDED'));
                                 const payout = isRefunded ? 0 : calculateBetPayout(item, game, user.prizeRates);
                                 const isPending = !isRefunded && !item.settlementStatus && (!game?.winningNumber || game.winningNumber.endsWith('_'));
                                 return (
@@ -1071,6 +1065,17 @@ const ActivityCenter: React.FC<{ bets: Bet[]; games: Game[]; user: User }> = ({ 
 const UserPanel: React.FC<any> = ({ user, games, bets, placeBet }) => {
     const [selectedGame, setSelectedGame] = useState<Game | null>(null);
     const [apiError, setApiError] = useState<string | null>(null);
+
+    useLayoutEffect(() => {
+        const scrollTop = () => {
+            window.scrollTo({ top: 0, left: 0, behavior: 'auto' });
+            document.documentElement.scrollTop = 0;
+            document.body.scrollTop = 0;
+        };
+        scrollTop();
+        const rafId = window.requestAnimationFrame(scrollTop);
+        return () => window.cancelAnimationFrame(rafId);
+    }, [user?.id]);
 
     const handlePlaceBet = async (details: any) => {
         try {

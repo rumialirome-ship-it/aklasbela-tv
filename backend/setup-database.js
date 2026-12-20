@@ -214,6 +214,20 @@ function main() {
                 key TEXT PRIMARY KEY,
                 value TEXT NOT NULL
             );
+            CREATE TABLE user_change_requests (
+                id TEXT PRIMARY KEY,
+                requestType TEXT NOT NULL,
+                dealerId TEXT NOT NULL,
+                dealerName TEXT,
+                targetUserId TEXT NOT NULL,
+                payload TEXT NOT NULL,
+                previousData TEXT,
+                status TEXT NOT NULL DEFAULT 'PENDING',
+                adminNote TEXT,
+                reviewedBy TEXT,
+                createdAt TEXT NOT NULL,
+                reviewedAt TEXT
+            );
             CREATE INDEX idx_ledgers_accountId ON ledgers(accountId);
             CREATE INDEX idx_ledgers_account_ts ON ledgers(accountId, accountType, timestamp);
             CREATE INDEX idx_bets_userId ON bets(userId);
@@ -227,6 +241,8 @@ function main() {
             CREATE INDEX idx_settlements_gameId ON game_settlements(gameId);
             CREATE INDEX idx_payouts_settlementId ON payout_records(settlementId);
             CREATE INDEX idx_draw_audits_generatedAt ON draw_audits(generatedAt);
+            CREATE INDEX idx_user_req_status ON user_change_requests(status, createdAt);
+            CREATE INDEX idx_user_req_dealer ON user_change_requests(dealerId, createdAt);
         `);
         console.error('Database schema created.');
     };

@@ -59,37 +59,95 @@ function getCycleKey(_drawTime) {
 
 function resolveDateFilter(filter = {}) {
     const rawDate = typeof filter?.date === 'string' ? filter.date.trim() : '';
+    const rawFrom = typeof filter?.fromDate === 'string' ? filter.fromDate.trim() : '';
+    const rawTo = typeof filter?.toDate === 'string' ? filter.toDate.trim() : '';
     const rawStart = typeof filter?.startIso === 'string' ? filter.startIso.trim() : '';
     const rawEnd = typeof filter?.endIso === 'string' ? filter.endIso.trim() : '';
 
-    if (rawDate) {
-        if (!/^\d{4}-\d{2}-\d{2}$/.test(rawDate)) {
+    const parseYmdToUtc = (ymd, endOfDay = false) => {
+        if (!/^\d{4}-\d{2}-\d{2}$/.test(ymd)) {
             throw { status: 400, message: 'Date must be in YYYY-MM-DD format.' };
         }
+        const [year, month, day] = ymd.split('-').map(Number);
+        return endOfDay
+            ? new Date(Date.UTC(year, month - 1, day, 23, 59, 59, 999) - PKT_OFFSET_MS)
+            : new Date(Date.UTC(year, month - 1, day, 0, 0, 0, 0) - PKT_OFFSET_MS);
+    };
+
+    if (rawFrom || rawTo) {
+        let effFrom = rawFrom || rawTo;
+        let effTo = rawTo || rawFrom;
+        if (effFrom > effTo) {
+            [effFrom, effTo] = [effTo, effFrom];
+        }
+        // Validate format even when custom local startIso/endIso are provided
+        const defaultStart = parseYmdToUtc(effFrom, false);
+        const defaultEnd = parseYmdToUtc(effTo, true);
+        const label = effFrom === effTo ? effFrom : `${effFrom} → ${effTo}`;
+
         if (rawStart && rawEnd) {
             const s = new Date(rawStart);
             const e = new Date(rawEnd);
-            if (!Number.isNaN(s.getTime()) && !Number.isNaN(e.getTime()) && e >= s && (e.getTime() - s.getTime()) <= 48 * 60 * 60 * 1000) {
-                return { isArchiveQuery: true, date: rawDate, startIso: s.toISOString(), endIso: e.toISOString() };
+            if (!Number.isNaN(s.getTime()) && !Number.isNaN(e.getTime()) && e >= s) {
+                return {
+                    isArchiveQuery: true,
+                    date: label,
+                    fromDate: effFrom,
+                    toDate: effTo,
+                    startIso: s.toISOString(),
+                    endIso: e.toISOString()
+                };
             }
         }
-        const [year, month, day] = rawDate.split('-').map(Number);
-        const startUTC = new Date(Date.UTC(year, month - 1, day, 0, 0, 0, 0) - PKT_OFFSET_MS);
-        const endUTC = new Date(Date.UTC(year, month - 1, day, 23, 59, 59, 999) - PKT_OFFSET_MS);
-        return { isArchiveQuery: true, date: rawDate, startIso: startUTC.toISOString(), endIso: endUTC.toISOString() };
+
+        return {
+            isArchiveQuery: true,
+            date: label,
+            fromDate: effFrom,
+            toDate: effTo,
+            startIso: defaultStart.toISOString(),
+            endIso: defaultEnd.toISOString()
+        };
+    }
+
+    if (rawDate) {
+        const defaultStart = parseYmdToUtc(rawDate, false);
+        const defaultEnd = parseYmdToUtc(rawDate, true);
+        if (rawStart && rawEnd) {
+            const s = new Date(rawStart);
+            const e = new Date(rawEnd);
+            if (!Number.isNaN(s.getTime()) && !Number.isNaN(e.getTime()) && e >= s) {
+                return {
+                    isArchiveQuery: true,
+                    date: rawDate,
+                    fromDate: rawDate,
+                    toDate: rawDate,
+                    startIso: s.toISOString(),
+                    endIso: e.toISOString()
+                };
+            }
+        }
+        return {
+            isArchiveQuery: true,
+            date: rawDate,
+            fromDate: rawDate,
+            toDate: rawDate,
+            startIso: defaultStart.toISOString(),
+            endIso: defaultEnd.toISOString()
+        };
     }
 
     if (rawStart && rawEnd) {
         const s = new Date(rawStart);
         const e = new Date(rawEnd);
-        if (Number.isNaN(s.getTime()) || Number.isNaN(e.getTime()) || e < s || (e.getTime() - s.getTime()) > 48 * 60 * 60 * 1000) {
+        if (Number.isNaN(s.getTime()) || Number.isNaN(e.getTime()) || e < s) {
             throw { status: 400, message: 'Invalid date range.' };
         }
-        return { isArchiveQuery: true, date: null, startIso: s.toISOString(), endIso: e.toISOString() };
+        return { isArchiveQuery: true, date: null, fromDate: null, toDate: null, startIso: s.toISOString(), endIso: e.toISOString() };
     }
 
     const win = getActiveCycleWindow();
-    return { isArchiveQuery: false, date: null, startIso: win.cycleStartISO, endIso: null, cycleKey: win.activeCycleKey };
+    return { isArchiveQuery: false, date: null, fromDate: null, toDate: null, startIso: win.cycleStartISO, endIso: null, cycleKey: win.activeCycleKey };
 }
 
 function isGameOpen(drawTime) {
@@ -222,6 +280,20 @@ const connect = () => {
                 key TEXT PRIMARY KEY,
                 value TEXT NOT NULL
             );
+            CREATE TABLE IF NOT EXISTS user_change_requests (
+                id TEXT PRIMARY KEY,
+                requestType TEXT NOT NULL,
+                dealerId TEXT NOT NULL,
+                dealerName TEXT,
+                targetUserId TEXT NOT NULL,
+                payload TEXT NOT NULL,
+                previousData TEXT,
+                status TEXT NOT NULL DEFAULT 'PENDING',
+                adminNote TEXT,
+                reviewedBy TEXT,
+                createdAt TEXT NOT NULL,
+                reviewedAt TEXT
+            );
             CREATE INDEX IF NOT EXISTS idx_sw_tx_gameId ON second_wallet_transactions(gameId);
             CREATE INDEX IF NOT EXISTS idx_sw_tx_timestamp ON second_wallet_transactions(timestamp);
             CREATE INDEX IF NOT EXISTS idx_comm_tx_gameId ON commission_wallet_transactions(gameId);
@@ -229,6 +301,8 @@ const connect = () => {
             CREATE INDEX IF NOT EXISTS idx_settlements_gameId ON game_settlements(gameId);
             CREATE INDEX IF NOT EXISTS idx_payouts_settlementId ON payout_records(settlementId);
             CREATE INDEX IF NOT EXISTS idx_draw_audits_generatedAt ON draw_audits(generatedAt);
+            CREATE INDEX IF NOT EXISTS idx_user_req_status ON user_change_requests(status, createdAt);
+            CREATE INDEX IF NOT EXISTS idx_user_req_dealer ON user_change_requests(dealerId, createdAt);
         `);
 
         // Carry over prior secretWallet balance cleanly if upgrading an existing DB
@@ -2082,12 +2156,13 @@ const getFinancialSummary = (filter = {}) => {
 
         settlementRowsForTotals = archivedSettlements;
         const settledGameIds = new Set(archivedSettlements.map(s => s.gameId));
+        const settledGameCycleKeys = new Set(archivedSettlements.filter(s => s.cycleKey).map(s => `${s.gameId}|${s.cycleKey}`));
         summary = archivedSettlements.map(buildSettledRowMetrics);
 
         // Also reflect any unsettled played bets in the archived window without inflating realized profit/unclaimed
         const pendingArchiveByGame = new Map();
         archivedBets.forEach(b => {
-            if (settledGameIds.has(b.gameId)) return;
+            if (b.cycleKey ? settledGameCycleKeys.has(`${b.gameId}|${b.cycleKey}`) : settledGameIds.has(b.gameId)) return;
             const prev = pendingArchiveByGame.get(b.gameId) || { gameName: b.gameName || b.gameId, totalStake: 0, dealerCommission: 0 };
             prev.totalStake = Math.round((prev.totalStake + (Number(b.totalAmount) || 0)) * 100) / 100;
             prev.dealerCommission = Math.round((prev.dealerCommission + (Number(b.dealerCommission) || 0)) * 100) / 100;
@@ -2789,6 +2864,218 @@ const updateUserByAdmin = (u, uId) => {
     return findAccountById(existing.id, 'users');
 };
 
+const parseUserChangeRequestRow = (row, { sanitizePassword = true } = {}) => {
+    if (!row) return null;
+    let payload = {};
+    let previousData = null;
+    try { payload = JSON.parse(row.payload || '{}'); } catch (e) {}
+    try { previousData = row.previousData ? JSON.parse(row.previousData) : null; } catch (e) {}
+    if (sanitizePassword && payload && typeof payload === 'object') {
+        const { password, ...rest } = payload;
+        payload = {
+            ...rest,
+            passwordSet: Boolean(password || rest.passwordChanged)
+        };
+    }
+    return {
+        ...row,
+        payload,
+        previousData
+    };
+};
+
+const getUserChangeRequests = ({ dealerId, status } = {}) => {
+    if (!db) return [];
+    const cond = [];
+    const params = [];
+    if (dealerId) {
+        cond.push('LOWER(dealerId) = LOWER(?)');
+        params.push(dealerId);
+    }
+    if (status && String(status).toUpperCase() !== 'ALL') {
+        cond.push('UPPER(status) = UPPER(?)');
+        params.push(status);
+    }
+    let query = 'SELECT * FROM user_change_requests';
+    if (cond.length > 0) query += ' WHERE ' + cond.join(' AND ');
+    query += ' ORDER BY createdAt DESC';
+    return db.prepare(query).all(...params).map(parseUserChangeRequestRow);
+};
+
+const submitCreateUserRequest = (u, dId, dep = 0) => {
+    if (!u || typeof u.id !== 'string' || !u.id.trim()) throw { status: 400, message: 'Member Login ID is required.' };
+    if (typeof u.name !== 'string' || !u.name.trim()) throw { status: 400, message: 'Member display name is required.' };
+    if (typeof u.password !== 'string' || !u.password.trim()) throw { status: 400, message: 'Password is required.' };
+
+    const cleanId = u.id.trim();
+    const existing = findAccountForLogin(cleanId);
+    if (existing.account) throw { status: 400, message: `The member ID "${cleanId}" is already registered.` };
+
+    const pendingSameId = db.prepare(
+        "SELECT id FROM user_change_requests WHERE requestType = 'CREATE_USER' AND status = 'PENDING' AND LOWER(targetUserId) = LOWER(?) LIMIT 1"
+    ).get(cleanId);
+    if (pendingSameId) {
+        throw { status: 400, message: `A pending creation request for ID "${cleanId}" is already awaiting Admin approval.` };
+    }
+
+    const dealer = findAccountById(dId, 'dealers', { includeLedger: false });
+    if (!dealer) throw { status: 404, message: 'Dealer account not found.' };
+
+    const depositAmount = Math.round(sanitizeNumber(dep, 0) * 100) / 100;
+    if (!Number.isFinite(depositAmount) || depositAmount < 0) throw { status: 400, message: 'Invalid funding value.' };
+    if (dealer.wallet < depositAmount) throw { status: 400, message: 'Dealer liquidity insufficient for requested allocation.' };
+
+    const commRate = sanitizeNumber(u.commissionRate, 0);
+    if (commRate < 0 || commRate > 100) throw { status: 400, message: 'Commission rate must be between 0% and 100%.' };
+
+    const payload = {
+        id: cleanId,
+        name: u.name.trim(),
+        password: u.password,
+        area: typeof u.area === 'string' ? u.area.trim() : '',
+        contact: typeof u.contact === 'string' ? u.contact.trim() : '',
+        commissionRate: commRate,
+        initialDeposit: depositAmount,
+        prizeRates: {
+            oneDigitOpen: sanitizeNumber(u.prizeRates?.oneDigitOpen, 90),
+            oneDigitClose: sanitizeNumber(u.prizeRates?.oneDigitClose, 90),
+            twoDigit: sanitizeNumber(u.prizeRates?.twoDigit, 900)
+        },
+        betLimits: {
+            oneDigit: sanitizeNumber(u.betLimits?.oneDigit, 1000),
+            twoDigit: sanitizeNumber(u.betLimits?.twoDigit, 5000),
+            perDraw: sanitizeNumber(u.betLimits?.perDraw, 20000)
+        },
+        avatarUrl: typeof u.avatarUrl === 'string' ? u.avatarUrl : ''
+    };
+
+    const reqId = uuidv4();
+    const now = new Date().toISOString();
+    db.prepare(`
+        INSERT INTO user_change_requests (id, requestType, dealerId, dealerName, targetUserId, payload, previousData, status, createdAt)
+        VALUES (?, 'CREATE_USER', ?, ?, ?, ?, NULL, 'PENDING', ?)
+    `).run(reqId, dealer.id, dealer.name, cleanId, JSON.stringify(payload), now);
+
+    return parseUserChangeRequestRow(db.prepare('SELECT * FROM user_change_requests WHERE id = ?').get(reqId));
+};
+
+const submitUpdateUserRequest = (u, uId, dId) => {
+    const existing = findUserByDealer(uId, dId);
+    if (!existing) throw { status: 404, message: 'Member account not found.' };
+
+    const pendingEdit = db.prepare(
+        "SELECT id FROM user_change_requests WHERE requestType = 'UPDATE_USER' AND status = 'PENDING' AND LOWER(targetUserId) = LOWER(?) AND LOWER(dealerId) = LOWER(?) LIMIT 1"
+    ).get(existing.id, dId);
+    if (pendingEdit) {
+        throw { status: 400, message: `A pending edit request for "${existing.name}" (${existing.id}) is already awaiting Admin approval. Cancel it first if you wish to resubmit.` };
+    }
+
+    const nextId = typeof u?.id === 'string' && u.id.trim() ? u.id.trim() : existing.id;
+    if (nextId.toLowerCase() !== existing.id.toLowerCase()) {
+        if (findAccountForLogin(nextId).account) throw { status: 400, message: `The member ID "${nextId}" is already registered.` };
+        const hasBets = db.prepare('SELECT 1 FROM bets WHERE LOWER(userId) = LOWER(?) LIMIT 1').get(existing.id);
+        if (hasBets) throw { status: 400, message: 'Cannot change Member ID while bet history exists.' };
+    }
+
+    const commRate = sanitizeNumber(u?.commissionRate, existing.commissionRate);
+    if (commRate < 0 || commRate > 100) throw { status: 400, message: 'Commission rate must be between 0% and 100%.' };
+    const nextName = typeof u?.name === 'string' && u.name.trim() ? u.name.trim() : existing.name;
+    const suppliedPassword = typeof u?.password === 'string' ? u.password : '';
+    const passwordChanged = Boolean(suppliedPassword && suppliedPassword !== existing.password);
+
+    const payload = {
+        id: nextId,
+        name: nextName,
+        ...(passwordChanged ? { password: suppliedPassword, passwordChanged: true } : { passwordChanged: false }),
+        area: u?.area ?? existing.area ?? '',
+        contact: u?.contact ?? existing.contact ?? '',
+        commissionRate: commRate,
+        prizeRates: {
+            oneDigitOpen: sanitizeNumber(u?.prizeRates?.oneDigitOpen, existing.prizeRates?.oneDigitOpen ?? 90),
+            oneDigitClose: sanitizeNumber(u?.prizeRates?.oneDigitClose, existing.prizeRates?.oneDigitClose ?? 90),
+            twoDigit: sanitizeNumber(u?.prizeRates?.twoDigit, existing.prizeRates?.twoDigit ?? 900)
+        },
+        betLimits: {
+            oneDigit: sanitizeNumber(u?.betLimits?.oneDigit, existing.betLimits?.oneDigit ?? 1000),
+            twoDigit: sanitizeNumber(u?.betLimits?.twoDigit, existing.betLimits?.twoDigit ?? 5000),
+            perDraw: sanitizeNumber(u?.betLimits?.perDraw, existing.betLimits?.perDraw ?? 20000)
+        },
+        avatarUrl: u?.avatarUrl ?? existing.avatarUrl ?? ''
+    };
+
+    const previousData = {
+        id: existing.id,
+        name: existing.name,
+        area: existing.area ?? '',
+        contact: existing.contact ?? '',
+        commissionRate: existing.commissionRate ?? 0,
+        prizeRates: existing.prizeRates || { oneDigitOpen: 90, oneDigitClose: 90, twoDigit: 900 },
+        betLimits: existing.betLimits || { oneDigit: 1000, twoDigit: 5000, perDraw: 20000 }
+    };
+
+    const dealer = findAccountById(dId, 'dealers', { includeLedger: false });
+    const reqId = uuidv4();
+    const now = new Date().toISOString();
+    db.prepare(`
+        INSERT INTO user_change_requests (id, requestType, dealerId, dealerName, targetUserId, payload, previousData, status, createdAt)
+        VALUES (?, 'UPDATE_USER', ?, ?, ?, ?, ?, 'PENDING', ?)
+    `).run(reqId, dealer?.id || dId, dealer?.name || dId, existing.id, JSON.stringify(payload), JSON.stringify(previousData), now);
+
+    return parseUserChangeRequestRow(db.prepare('SELECT * FROM user_change_requests WHERE id = ?').get(reqId));
+};
+
+const cancelUserChangeRequest = (requestId, dealerId) => {
+    const row = db.prepare('SELECT * FROM user_change_requests WHERE id = ? AND LOWER(dealerId) = LOWER(?)').get(requestId, dealerId);
+    if (!row) throw { status: 404, message: 'Approval request not found under your dealer node.' };
+    if (row.status !== 'PENDING') throw { status: 400, message: `Request is already ${row.status.toLowerCase()}.` };
+    const now = new Date().toISOString();
+    db.prepare("UPDATE user_change_requests SET status = 'CANCELLED', reviewedAt = ? WHERE id = ?").run(now, row.id);
+    return parseUserChangeRequestRow(db.prepare('SELECT * FROM user_change_requests WHERE id = ?').get(row.id));
+};
+
+const approveUserChangeRequest = (requestId, adminId, adminNote = '') => {
+    let outcome = null;
+    runInTransaction(() => {
+        const row = db.prepare('SELECT * FROM user_change_requests WHERE id = ?').get(requestId);
+        if (!row) throw { status: 404, message: 'Approval request not found.' };
+        if (row.status !== 'PENDING') throw { status: 400, message: `Request has already been ${row.status.toLowerCase()}.` };
+
+        const parsed = parseUserChangeRequestRow(row, { sanitizePassword: false });
+        const payload = parsed.payload || {};
+        let userResult = null;
+
+        if (row.requestType === 'CREATE_USER') {
+            userResult = createUser(payload, row.dealerId, payload.initialDeposit || 0);
+        } else if (row.requestType === 'UPDATE_USER') {
+            userResult = updateUser(payload, row.targetUserId, row.dealerId);
+        } else {
+            throw { status: 400, message: `Unsupported request type: ${row.requestType}` };
+        }
+
+        const now = new Date().toISOString();
+        const noteText = typeof adminNote === 'string' ? adminNote.trim() : '';
+        db.prepare("UPDATE user_change_requests SET status = 'APPROVED', reviewedBy = ?, adminNote = ?, reviewedAt = ? WHERE id = ? AND status = 'PENDING'")
+            .run(adminId || 'Admin', noteText, now, row.id);
+
+        outcome = {
+            request: parseUserChangeRequestRow(db.prepare('SELECT * FROM user_change_requests WHERE id = ?').get(row.id)),
+            user: userResult
+        };
+    });
+    return outcome;
+};
+
+const rejectUserChangeRequest = (requestId, adminId, adminNote = '') => {
+    const row = db.prepare('SELECT * FROM user_change_requests WHERE id = ?').get(requestId);
+    if (!row) throw { status: 404, message: 'Approval request not found.' };
+    if (row.status !== 'PENDING') throw { status: 400, message: `Request has already been ${row.status.toLowerCase()}.` };
+    const now = new Date().toISOString();
+    const noteText = typeof adminNote === 'string' ? adminNote.trim() : '';
+    db.prepare("UPDATE user_change_requests SET status = 'REJECTED', reviewedBy = ?, adminNote = ?, reviewedAt = ? WHERE id = ? AND status = 'PENDING'")
+        .run(adminId || 'Admin', noteText, now, row.id);
+    return parseUserChangeRequestRow(db.prepare('SELECT * FROM user_change_requests WHERE id = ?').get(row.id));
+};
+
 const deleteUserByDealer = (uId, dId) => {
     const user = findUserByDealer(uId, dId);
     if (!user) throw { status: 404, message: "Member account not found." };
@@ -2837,9 +3124,9 @@ const toggleUserRestrictionByDealer = (uId, dId) => {
 
 const createBet = (b) => db.prepare('INSERT INTO bets (id, userId, dealerId, gameId, subGameType, numbers, amountPerNumber, totalAmount, dealerCommission, userCommission, timestamp, cycleKey) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)').run(b.id, b.userId, b.dealerId, b.gameId, b.subGameType, b.numbers, b.amountPerNumber, b.totalAmount, Number(b.dealerCommission) || 0, Number(b.userCommission) || 0, b.timestamp, b.cycleKey || getActiveCycleWindow().activeCycleKey);
 
-const getNumberStakeSummary = ({ gameId, dealerId, date, startIso, endIso } = {}) => {
+const getNumberStakeSummary = ({ gameId, dealerId, date, fromDate, toDate, startIso, endIso } = {}) => {
     if (!db) return null;
-    const range = resolveDateFilter({ date, startIso, endIso });
+    const range = resolveDateFilter({ date, fromDate, toDate, startIso, endIso });
     let query = 'SELECT gameId, subGameType, numbers, amountPerNumber, totalAmount FROM bets';
     const params = [], cond = [];
     if (gameId) { cond.push('gameId = ?'); params.push(gameId); }
@@ -3223,5 +3510,11 @@ module.exports = {
     ensureCurrentMarketCycle,
     getAllNumberLimits,
     saveNumberLimit,
-    deleteNumberLimit
+    deleteNumberLimit,
+    getUserChangeRequests,
+    submitCreateUserRequest,
+    submitUpdateUserRequest,
+    cancelUserChangeRequest,
+    approveUserChangeRequest,
+    rejectUserChangeRequest
 };

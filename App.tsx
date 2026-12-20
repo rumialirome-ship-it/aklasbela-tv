@@ -1,5 +1,5 @@
-import React, { useState, useEffect, useCallback } from 'react';
-import { Role, User, Dealer, Admin, Game, Bet, LedgerEntry } from './types';
+import React, { useState, useEffect, useLayoutEffect, useCallback } from 'react';
+import { Role, User, Dealer, Admin, Game, Bet, LedgerEntry, UserChangeRequest } from './types';
 import { Icons } from './constants';
 import LandingPage from './components/LandingPage';
 import AdminPanel from './components/AdminPanel';
@@ -17,48 +17,54 @@ const Header: React.FC = () => {
         [Role.User]: 'bg-amber-500/10 text-amber-400 border-amber-500/20 shadow-[0_0_20px_rgba(245,158,11,0.1)]',
     };
 
+    const displayName = account.name || account.id || 'Account';
+
     return (
         <header className="sticky top-0 z-50 glass-panel border-b border-white/5 h-16 sm:h-[72px]">
-            <div className="max-w-7xl mx-auto px-4 sm:px-6 lg:px-8 flex justify-between items-center h-full">
-                <div className="flex items-center gap-5">
-                    <div className="relative group">
+            <div className="max-w-7xl mx-auto px-3 sm:px-6 lg:px-8 flex justify-between items-center gap-2 sm:gap-4 h-full">
+                <div className="flex items-center gap-2.5 sm:gap-4 min-w-0 flex-1">
+                    <div className="relative group shrink-0">
                         <div className="absolute -inset-1 bg-amber-500/30 rounded-full blur opacity-0 group-hover:opacity-100 transition duration-500"></div>
                         {role === Role.Admin ? (
-                            <div className="relative w-12 h-12 rounded-xl bg-red-600 border-2 border-amber-500 shadow-[0_0_15px_rgba(239,68,68,0.5)] flex items-center justify-center group-hover:scale-110 transition-transform duration-500">
-                                <span className="russo text-xs text-white font-black tracking-tighter">GURU</span>
+                            <div className="relative w-10 h-10 sm:w-12 sm:h-12 rounded-xl bg-red-600 border-2 border-amber-500 shadow-[0_0_15px_rgba(239,68,68,0.5)] flex items-center justify-center group-hover:scale-110 transition-transform duration-500">
+                                <span className="russo text-[10px] sm:text-xs text-white font-black tracking-tighter">GURU</span>
                             </div>
                         ) : account.avatarUrl ? (
-                            <img src={account.avatarUrl} alt={account.name} className="relative w-12 h-12 rounded-full object-cover border-2 border-amber-500/30" />
+                            <img src={account.avatarUrl} alt={displayName} className="relative w-10 h-10 sm:w-12 sm:h-12 rounded-full object-cover border-2 border-amber-500/40" />
                         ) : (
-                            <div className="relative w-12 h-12 rounded-full bg-slate-900 border-2 border-amber-500/30 flex items-center justify-center">
-                                <span className="russo text-xl text-amber-400">{account.name ? account.name.charAt(0) : '?'}</span>
+                            <div className="relative w-10 h-10 sm:w-12 sm:h-12 rounded-full bg-slate-900 border-2 border-amber-500/40 flex items-center justify-center">
+                                <span className="russo text-base sm:text-xl text-amber-400">{displayName.charAt(0).toUpperCase()}</span>
                             </div>
                         )}
                     </div>
-                    
-                    <div className="hidden sm:block">
-                        <h1 className="text-xl font-black russo tracking-tighter text-white" style={{letterSpacing: '-0.02em'}}>
-                            AKLASBELA <span className="text-amber-500">TV</span>
-                        </h1>
-                         <div className="flex items-center mt-0.5">
-                            <span className={`px-2 py-0.5 rounded text-[9px] font-black uppercase tracking-widest mr-3 border ${roleStyles[role]}`}>{role}</span>
-                            <span className="text-slate-400 text-[10px] font-bold uppercase tracking-widest">{account.name || 'Account'}</span>
+
+                    <div className="min-w-0 flex-1">
+                        <div className="flex items-center gap-1.5 sm:gap-2">
+                            <h1 className="text-sm sm:text-xl font-black russo tracking-tight text-white whitespace-nowrap">
+                                AKLASBELA <span className="text-amber-500">TV</span>
+                            </h1>
+                        </div>
+                        <div className="flex items-center gap-1.5 sm:gap-2.5 mt-0.5 min-w-0">
+                            <span className={`px-1.5 sm:px-2 py-0.5 rounded text-[8px] sm:text-[9px] font-black uppercase tracking-widest border shrink-0 ${roleStyles[role]}`}>{role}</span>
+                            <span className="text-slate-200 sm:text-slate-300 text-[11px] sm:text-xs font-bold uppercase tracking-wider truncate" title={displayName}>
+                                {displayName}
+                            </span>
                         </div>
                     </div>
                 </div>
 
-                <div className="flex items-center space-x-6">
-                     { typeof account.wallet === 'number' && (
+                <div className="flex items-center gap-3 sm:gap-6 shrink-0">
+                    {typeof account.wallet === 'number' && (
                         <div className="hidden md:flex flex-col items-end">
                             <p className="text-[9px] font-black text-slate-500 uppercase tracking-widest mb-1">Total Liquidity</p>
                             <div className="flex items-center bg-slate-950/50 px-4 py-1.5 rounded-xl border border-white/5 shadow-inner">
-                                <span className="font-black text-amber-500 text-lg font-mono">PKR {account.wallet.toLocaleString(undefined, { minimumFractionDigits: 2, maximumFractionDigits: 2 })}</span>
+                                <span className="font-black text-amber-500 text-lg font-mono tabular-nums">PKR {account.wallet.toLocaleString(undefined, { minimumFractionDigits: 2, maximumFractionDigits: 2 })}</span>
                             </div>
                         </div>
                     )}
-                    <button 
-                        onClick={logout} 
-                        className="bg-slate-900/80 border border-white/5 hover:border-red-500/40 hover:text-red-400 text-slate-400 text-[10px] font-black uppercase tracking-widest py-2.5 px-6 rounded-xl transition-all duration-300"
+                    <button
+                        onClick={logout}
+                        className="min-h-[40px] bg-slate-900/80 border border-white/10 hover:border-red-500/40 hover:text-red-400 text-slate-300 text-[10px] font-black uppercase tracking-widest py-2 px-3 sm:px-5 rounded-xl transition-all duration-300 whitespace-nowrap"
                     >
                         Disconnect
                     </button>
@@ -74,6 +80,7 @@ const AppContent: React.FC = () => {
     const [dealers, setDealers] = useState<Dealer[]>([]);
     const [games, setGames] = useState<Game[]>([]);
     const [bets, setBets] = useState<Bet[]>([]);
+    const [userRequests, setUserRequests] = useState<UserChangeRequest[]>([]);
     const [hasInitialFetched, setHasInitialFetched] = useState(false);
     const [apiError, setApiError] = useState<string | null>(null);
     const [isMaintenance, setIsMaintenance] = useState(false);
@@ -120,9 +127,19 @@ const AppContent: React.FC = () => {
             if (response.ok) {
                 const parsedData = parseAllDates(data);
                 if (parsedData.account) setAccount(parsedData.account);
-                if (role === Role.Admin) { setUsers(parsedData.users); setDealers(parsedData.dealers); setBets(parsedData.bets); }
-                else if (role === Role.Dealer) { setUsers(parsedData.users); setBets(parsedData.bets); }
-                else { setBets(parsedData.bets); }
+                if (role === Role.Admin) {
+                    setUsers(parsedData.users);
+                    setDealers(parsedData.dealers);
+                    setBets(parsedData.bets);
+                    setUserRequests(Array.isArray(parsedData.userRequests) ? parsedData.userRequests : []);
+                } else if (role === Role.Dealer) {
+                    setUsers(parsedData.users);
+                    setBets(parsedData.bets);
+                    setUserRequests(Array.isArray(parsedData.userRequests) ? parsedData.userRequests : []);
+                } else {
+                    setBets(parsedData.bets);
+                    setUserRequests([]);
+                }
                 setHasInitialFetched(true);
             } else {
                 setApiError(data.message);
@@ -139,6 +156,7 @@ const AppContent: React.FC = () => {
             if (parsed.users) setUsers(parsed.users);
             if (parsed.dealers) setDealers(parsed.dealers);
             if (parsed.bets) setBets(parsed.bets);
+            if (Array.isArray(parsed.userRequests)) setUserRequests(parsed.userRequests);
             setHasInitialFetched(true);
         }
     }, [loading, verifyData]);
@@ -156,9 +174,28 @@ const AppContent: React.FC = () => {
             return () => clearInterval(interval);
         } else {
             setHasInitialFetched(false);
-            setUsers([]); setBets([]); setDealers([]);
+            setUsers([]); setBets([]); setDealers([]); setUserRequests([]);
         }
     }, [role, fetchPrivateData]);
+
+    useLayoutEffect(() => {
+        if (loading || !role || !account) return;
+        const resetToTop = () => {
+            if (document.activeElement instanceof HTMLElement) {
+                document.activeElement.blur();
+            }
+            window.scrollTo({ top: 0, left: 0, behavior: 'auto' });
+            document.documentElement.scrollTop = 0;
+            document.body.scrollTop = 0;
+        };
+        resetToTop();
+        const rafId = window.requestAnimationFrame(resetToTop);
+        const timerId = window.setTimeout(resetToTop, 80);
+        return () => {
+            window.cancelAnimationFrame(rafId);
+            window.clearTimeout(timerId);
+        };
+    }, [loading, role, account?.id]);
 
     const placeBet = async (d: any) => { 
         await fetchWithAuth('/api/user/bets', { method: 'POST', body: JSON.stringify(d) }); 
@@ -173,13 +210,37 @@ const AppContent: React.FC = () => {
     const onSaveUser = async (u: any, o: any, i: any) => {
         const method = o ? 'PUT' : 'POST';
         const url = o ? `/api/dealer/users/${o}` : '/api/dealer/users';
-        await fetchWithAuth(url, { method, body: JSON.stringify(o ? u : { userData: u, initialDeposit: i }) });
+        const response = await fetchWithAuth(url, { method, body: JSON.stringify(o ? u : { userData: u, initialDeposit: i }) });
+        const payload = await response.json().catch(() => ({}));
         await fetchPrivateData();
+        return payload;
     };
 
-    const onDeleteUser = async (uId: string) => {
-        await fetchWithAuth(`/api/dealer/users/${uId}`, { method: 'DELETE' });
+    const onCancelUserRequest = async (requestId: string) => {
+        const response = await fetchWithAuth(`/api/dealer/user-requests/${requestId}/cancel`, { method: 'POST' });
+        const payload = await response.json().catch(() => ({}));
         await fetchPrivateData();
+        return payload;
+    };
+
+    const onApproveUserRequest = async (requestId: string, adminNote?: string) => {
+        const response = await fetchWithAuth(`/api/admin/user-requests/${requestId}/approve`, {
+            method: 'POST',
+            body: JSON.stringify({ adminNote: adminNote || '' })
+        });
+        const payload = await response.json().catch(() => ({}));
+        await fetchPrivateData();
+        return payload;
+    };
+
+    const onRejectUserRequest = async (requestId: string, adminNote?: string) => {
+        const response = await fetchWithAuth(`/api/admin/user-requests/${requestId}/reject`, {
+            method: 'POST',
+            body: JSON.stringify({ adminNote: adminNote || '' })
+        });
+        const payload = await response.json().catch(() => ({}));
+        await fetchPrivateData();
+        return payload;
     };
 
     if (loading) return (
@@ -215,7 +276,8 @@ const AppContent: React.FC = () => {
                             <DealerPanel 
                                 dealer={account as Dealer} users={users} 
                                 onSaveUser={onSaveUser} 
-                                onDeleteUser={onDeleteUser}
+                                userRequests={userRequests}
+                                onCancelUserRequest={onCancelUserRequest}
                                 topUpUserWallet={async (id, amt) => { await fetchWithAuth('/api/dealer/topup/user', { method: 'POST', body: JSON.stringify({ userId: id, amount: amt }) }); await fetchPrivateData(); }} 
                                 withdrawFromUserWallet={async (id, amt) => { await fetchWithAuth('/api/dealer/withdraw/user', { method: 'POST', body: JSON.stringify({ userId: id, amount: amt }) }); await fetchPrivateData(); }} 
                                 toggleAccountRestriction={async (id) => { await fetchWithAuth(`/api/dealer/users/${id}/toggle-restriction`, { method: 'PUT' }); await fetchPrivateData(); }} 
@@ -226,7 +288,10 @@ const AppContent: React.FC = () => {
                             <AdminPanel 
                                 admin={account as Admin} dealers={dealers} 
                                 onSaveDealer={async (d: Dealer, o?: string) => { const url = o ? `/api/admin/dealers/${o}` : '/api/admin/dealers'; await fetchWithAuth(url, { method: o ? 'PUT' : 'POST', body: JSON.stringify(d) }); await fetchPrivateData(); }} 
-                                users={users} games={games} bets={bets} 
+                                users={users} games={games} bets={bets}
+                                userRequests={userRequests}
+                                onApproveUserRequest={onApproveUserRequest}
+                                onRejectUserRequest={onRejectUserRequest}
                                 runAutoDraw={async (id: string) => {
                                     const res = await fetchWithAuth(`/api/admin/games/${id}/auto-draw`, { method: 'POST' });
                                     const data = await res.json();

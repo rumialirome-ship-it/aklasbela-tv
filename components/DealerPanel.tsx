@@ -1,9 +1,20 @@
 
 import React, { useState, useMemo, useEffect, useRef } from 'react';
-import { Dealer, User, PrizeRates, LedgerEntry, Bet, Game, SubGameType } from '../types';
+import { Dealer, User, PrizeRates, LedgerEntry, Bet, Game, SubGameType, UserChangeRequest } from '../types';
 import { Icons } from '../constants';
 import { useCountdown } from '../hooks/useCountdown';
 import { useAuth } from '../hooks/useAuth';
+import { SortControl } from './SortControl';
+import { sortItems, SortState } from '../utils/sort';
+
+import { DateRangePicker } from './DateRangePicker';
+import {
+    DateRangeFilter,
+    EMPTY_DATE_RANGE,
+    hasDateRange,
+    formatDateRangeLabel,
+    buildDateRangeQuery
+} from '../utils/dateRange';
 
 const formatTime12h = (time24: string) => {
     if (!time24) return '';
@@ -11,26 +22,6 @@ const formatTime12h = (time24: string) => {
     const ampm = hours >= 12 ? 'PM' : 'AM';
     const hours12 = hours % 12 || 12;
     return `${String(hours12).padStart(2, '0')}:${String(minutes).padStart(2, '0')} ${ampm}`;
-};
-
-const toLocalDateString = (d: Date = new Date()) => {
-    const y = d.getFullYear();
-    const m = String(d.getMonth() + 1).padStart(2, '0');
-    const day = String(d.getDate()).padStart(2, '0');
-    return `${y}-${m}-${day}`;
-};
-
-const getTodayDateString = () => toLocalDateString(new Date());
-
-const buildDateQuery = (dateStr: string) => {
-    const [y, m, d] = dateStr.split('-').map(Number);
-    const start = new Date(y, m - 1, d, 0, 0, 0, 0);
-    const end = new Date(y, m - 1, d, 23, 59, 59, 999);
-    return new URLSearchParams({
-        date: dateStr,
-        startIso: start.toISOString(),
-        endIso: end.toISOString()
-    }).toString();
 };
 
 const MODAL_THEME_CLASSES: Record<string, { border: string; title: string }> = {
@@ -93,24 +84,30 @@ const Toast: React.FC<{ message: string; type: 'success' | 'error'; onClose: () 
     );
 };
 
+type LedgerSortKey = 'date' | 'description' | 'debit' | 'credit' | 'amount' | 'balance';
+
 const LedgerTable: React.FC<{
     entries: LedgerEntry[];
     fetchArchive?: (dateQuery: string) => Promise<LedgerEntry[]>;
     resetKey?: string;
 }> = ({ entries, fetchArchive, resetKey }) => {
-    const [selectedDate, setSelectedDate] = useState('');
+    const [dateRange, setDateRange] = useState<DateRangeFilter>(EMPTY_DATE_RANGE);
     const [archiveEntries, setArchiveEntries] = useState<LedgerEntry[] | null>(null);
     const [isLoadingArchive, setIsLoadingArchive] = useState(false);
+    const [sort, setSort] = useState<SortState<LedgerSortKey>>({ key: 'date', direction: 'desc' });
+
+    const isDateFiltered = hasDateRange(dateRange);
+    const dateRangeLabel = formatDateRangeLabel(dateRange);
 
     useEffect(() => {
-        setSelectedDate('');
+        setDateRange(EMPTY_DATE_RANGE);
         setArchiveEntries(null);
         setIsLoadingArchive(false);
     }, [resetKey]);
 
     useEffect(() => {
         let cancelled = false;
-        if (!selectedDate || !fetchArchive) {
+        if (!isDateFiltered || !fetchArchive) {
             setArchiveEntries(null);
             setIsLoadingArchive(false);
             return;
@@ -118,7 +115,7 @@ const LedgerTable: React.FC<{
         const load = async () => {
             setIsLoadingArchive(true);
             try {
-                const list = await fetchArchive(buildDateQuery(selectedDate));
+                const list = await fetchArchive(buildDateRangeQuery(dateRange));
                 if (!cancelled) setArchiveEntries(list);
             } catch (e) {
                 if (!cancelled) setArchiveEntries([]);
@@ -128,49 +125,168 @@ const LedgerTable: React.FC<{
         };
         load();
         return () => { cancelled = true; };
-    }, [selectedDate, fetchArchive]);
+    }, [dateRange, isDateFiltered, fetchArchive]);
+
+    const rawEntries = useMemo(() => {
+        return isDateFiltered ? (archiveEntries || []) : (Array.isArray(entries) ? entries : []);
+    }, [isDateFiltered, archiveEntries, entries]);
+
+    const ledgerSummary = useMemo(() => {
+        let totalDebit = 0;
+        let totalCredit = 0;
+        rawEntries.forEach(e => {
+            totalDebit += Number(e.debit) || 0;
+            totalCredit += Number(e.credit) || 0;
+        });
+        const chronological = [...rawEntries].sort((a, b) => new Date(a.timestamp).getTime() - new Date(b.timestamp).getTime());
+        const closingBalance = chronological.length > 0 ? Number(chronological[chronological.length - 1].balance) || 0 : 0;
+        return {
+            count: rawEntries.length,
+            totalDebit: Math.round(totalDebit * 100) / 100,
+            totalCredit: Math.round(totalCredit * 100) / 100,
+            closingBalance: Math.round(closingBalance * 100) / 100,
+        };
+    }, [rawEntries]);
 
     const displayedEntries = useMemo(() => {
-        const source = selectedDate ? (archiveEntries || []) : (Array.isArray(entries) ? entries : []);
-        return [...source].reverse();
-    }, [selectedDate, archiveEntries, entries]);
+        return sortItems(rawEntries, sort, {
+            date: (e) => e.timestamp ? new Date(e.timestamp).getTime() : 0,
+            description: (e) => e.description || '',
+            debit: (e) => Number(e.debit) || 0,
+            credit: (e) => Number(e.credit) || 0,
+            amount: (e) => Math.max(Number(e.debit) || 0, Number(e.credit) || 0),
+            balance: (e) => Number(e.balance) || 0,
+        });
+    }, [rawEntries, sort]);
 
     return (
         <div className="space-y-3">
-            {fetchArchive && (
-                <div className="bg-slate-800/50 p-3 rounded-xl border border-slate-700 flex flex-wrap items-center justify-between gap-3">
-                    <span className={`px-3 py-1 rounded-full text-[10px] font-black uppercase tracking-widest border ${
-                        selectedDate
+            <div className="bg-slate-800/50 p-3 rounded-xl border border-slate-700 flex flex-col lg:flex-row lg:items-center justify-between gap-3">
+                <div className="flex flex-wrap items-center gap-2">
+                    <span className={`px-3 py-1 rounded-lg text-[10px] font-black uppercase tracking-widest border ${
+                        isDateFiltered
                             ? 'bg-cyan-500/10 text-cyan-400 border-cyan-500/20'
                             : 'bg-emerald-500/10 text-emerald-400 border-emerald-500/20'
                     }`}>
-                        {selectedDate ? `Archive: ${selectedDate}` : 'Current Daily Cycle'}
+                        {isDateFiltered ? `Archive: ${dateRangeLabel}` : 'Current Daily Cycle'}
                     </span>
-                    <div className="flex flex-wrap items-center gap-2">
-                        <input
-                            type="date"
-                            max={getTodayDateString()}
-                            value={selectedDate}
-                            onChange={e => setSelectedDate(e.target.value)}
-                            className="bg-slate-900 text-white px-3 py-1.5 rounded-lg text-xs border border-slate-700 font-bold uppercase tracking-wider"
-                            aria-label="Filter ledger by date"
-                        />
-                        {selectedDate && (
-                            <button
-                                type="button"
-                                onClick={() => setSelectedDate('')}
-                                className="bg-slate-700 hover:bg-slate-600 text-white px-3 py-1.5 rounded-lg font-black text-[10px] uppercase tracking-widest transition-all"
-                            >
-                                Current Cycle
-                            </button>
-                        )}
-                    </div>
+                    <span className="text-[11px] font-mono text-slate-400 tabular-nums">{displayedEntries.length} record(s)</span>
                 </div>
-            )}
-            <div className="bg-slate-900/50 rounded-lg overflow-hidden border border-slate-700">
-                <div className="overflow-y-auto max-h-[60vh] mobile-scroll-x">
+                <div className="flex flex-wrap items-center gap-2">
+                    {fetchArchive && (
+                        <>
+                            <DateRangePicker
+                                value={dateRange}
+                                onChange={setDateRange}
+                                inputClassName="bg-slate-900 text-white px-2.5 py-1.5 rounded-lg text-xs border border-slate-700 font-bold"
+                                labelPrefix="Ledger"
+                                compact
+                            />
+                            {isDateFiltered && (
+                                <button
+                                    type="button"
+                                    onClick={() => setDateRange(EMPTY_DATE_RANGE)}
+                                    className="min-h-[40px] bg-slate-700 hover:bg-slate-600 text-white px-3 py-1.5 rounded-xl font-black text-[10px] uppercase tracking-widest transition-all"
+                                >
+                                    Current Cycle
+                                </button>
+                            )}
+                        </>
+                    )}
+                    <SortControl
+                        options={[
+                            { key: 'date', label: 'Date' },
+                            { key: 'amount', label: 'Amount' },
+                            { key: 'debit', label: 'Debit' },
+                            { key: 'credit', label: 'Credit' },
+                            { key: 'balance', label: 'Balance' },
+                            { key: 'description', label: 'Description' },
+                        ]}
+                        value={sort}
+                        onChange={setSort}
+                        variant="dealer"
+                    />
+                </div>
+            </div>
+
+            {/* Aligned Mobile & Desktop Ledger Summary Strip */}
+            <div className="grid grid-cols-2 sm:grid-cols-4 gap-2.5">
+                <div className="bg-slate-900/70 border border-slate-700/80 rounded-xl p-3">
+                    <p className="text-[9px] font-black uppercase tracking-widest text-slate-400">Entries</p>
+                    <p className="text-sm sm:text-base font-black text-white font-mono tabular-nums mt-0.5">{ledgerSummary.count}</p>
+                </div>
+                <div className="bg-slate-900/70 border border-slate-700/80 rounded-xl p-3">
+                    <p className="text-[9px] font-black uppercase tracking-widest text-slate-400">Total Debits</p>
+                    <p className="text-sm sm:text-base font-black text-red-400 font-mono tabular-nums mt-0.5">-PKR {ledgerSummary.totalDebit.toLocaleString(undefined, { minimumFractionDigits: 2, maximumFractionDigits: 2 })}</p>
+                </div>
+                <div className="bg-slate-900/70 border border-slate-700/80 rounded-xl p-3">
+                    <p className="text-[9px] font-black uppercase tracking-widest text-slate-400">Total Credits</p>
+                    <p className="text-sm sm:text-base font-black text-emerald-400 font-mono tabular-nums mt-0.5">+PKR {ledgerSummary.totalCredit.toLocaleString(undefined, { minimumFractionDigits: 2, maximumFractionDigits: 2 })}</p>
+                </div>
+                <div className="bg-slate-900/70 border border-slate-700/80 rounded-xl p-3">
+                    <p className="text-[9px] font-black uppercase tracking-widest text-slate-400">Latest Balance</p>
+                    <p className="text-sm sm:text-base font-black text-white font-mono tabular-nums mt-0.5">PKR {ledgerSummary.closingBalance.toLocaleString(undefined, { minimumFractionDigits: 2, maximumFractionDigits: 2 })}</p>
+                </div>
+            </div>
+
+            <div className="bg-slate-900/50 rounded-xl overflow-hidden border border-slate-700">
+                {/* Mobile Card Ledger Layout */}
+                <div className="md:hidden divide-y divide-slate-800/90 max-h-[62vh] overflow-y-auto">
+                    {isLoadingArchive ? (
+                        <div className="p-8 text-center text-cyan-400 font-bold text-xs uppercase tracking-widest animate-pulse">
+                            Loading entries for {dateRangeLabel}...
+                        </div>
+                    ) : displayedEntries.length > 0 ? displayedEntries.map((entry, idx) => {
+                        const debit = Number(entry.debit) || 0;
+                        const credit = Number(entry.credit) || 0;
+                        const balance = Number(entry.balance) || 0;
+                        const isCredit = credit > 0 && debit === 0;
+                        return (
+                            <div key={entry.id || `${idx}`} className="p-3.5 space-y-2.5 bg-slate-900/40">
+                                <div className="flex items-start justify-between gap-2">
+                                    <div className="min-w-0 flex-1">
+                                        <p className="text-xs font-bold text-white leading-snug break-words">{entry.description}</p>
+                                        <p className="text-[10px] font-mono text-slate-400 mt-1">
+                                            {entry.timestamp ? new Date(entry.timestamp).toLocaleString() : 'N/A'}
+                                        </p>
+                                    </div>
+                                    <span className={`text-[10px] font-black uppercase tracking-wider shrink-0 ${isCredit ? 'text-emerald-400' : debit > 0 ? 'text-red-400' : 'text-slate-400'}`}>
+                                        {isCredit ? 'Credit' : debit > 0 ? 'Debit' : 'Entry'}
+                                    </span>
+                                </div>
+                                <div className="grid grid-cols-3 gap-2 bg-slate-950/70 border border-slate-800 rounded-lg p-2.5 font-mono tabular-nums">
+                                    <div>
+                                        <span className="block text-[9px] font-sans font-black uppercase tracking-wider text-slate-500">Debit</span>
+                                        <span className={`text-xs font-bold ${debit > 0 ? 'text-red-400' : 'text-slate-600'}`}>
+                                            {debit > 0 ? `-${debit.toLocaleString(undefined, { minimumFractionDigits: 2, maximumFractionDigits: 2 })}` : '—'}
+                                        </span>
+                                    </div>
+                                    <div className="text-center">
+                                        <span className="block text-[9px] font-sans font-black uppercase tracking-wider text-slate-500">Credit</span>
+                                        <span className={`text-xs font-bold ${credit > 0 ? 'text-emerald-400' : 'text-slate-600'}`}>
+                                            {credit > 0 ? `+${credit.toLocaleString(undefined, { minimumFractionDigits: 2, maximumFractionDigits: 2 })}` : '—'}
+                                        </span>
+                                    </div>
+                                    <div className="text-right">
+                                        <span className="block text-[9px] font-sans font-black uppercase tracking-wider text-slate-500">Balance</span>
+                                        <span className="text-xs font-black text-white">
+                                            {balance.toLocaleString(undefined, { minimumFractionDigits: 2, maximumFractionDigits: 2 })}
+                                        </span>
+                                    </div>
+                                </div>
+                            </div>
+                        );
+                    }) : (
+                        <div className="p-8 text-center text-slate-500 text-xs">
+                            {isDateFiltered ? `No ledger entries recorded for ${dateRangeLabel}.` : 'No records in current daily cycle yet.'}
+                        </div>
+                    )}
+                </div>
+
+                {/* Desktop Table Ledger Layout */}
+                <div className="hidden md:block overflow-y-auto max-h-[60vh] overflow-x-auto">
                     <table className="w-full text-left min-w-[600px]">
-                        <thead className="bg-slate-800/50 sticky top-0 backdrop-blur-sm">
+                        <thead className="bg-slate-800/70 sticky top-0 backdrop-blur-sm">
                             <tr>
                                 <th className="p-3 text-xs font-semibold text-slate-400 uppercase tracking-wider">Date</th>
                                 <th className="p-3 text-xs font-semibold text-slate-400 uppercase tracking-wider">Description</th>
@@ -179,16 +295,16 @@ const LedgerTable: React.FC<{
                                 <th className="p-3 text-xs font-semibold text-slate-400 uppercase tracking-wider text-right">Balance</th>
                             </tr>
                         </thead>
-                        <tbody className="divide-y divide-slate-800">
+                        <tbody className="divide-y divide-slate-800 tabular-nums">
                             {isLoadingArchive ? (
                                 <tr>
                                     <td colSpan={5} className="p-8 text-center text-cyan-400 font-bold text-xs uppercase tracking-widest animate-pulse">
-                                        Loading entries for {selectedDate}...
+                                        Loading entries for {dateRangeLabel}...
                                     </td>
                                 </tr>
                             ) : displayedEntries.length > 0 ? displayedEntries.map(entry => (
                                 <tr key={entry.id} className="hover:bg-emerald-500/10 text-sm transition-colors">
-                                    <td className="p-3 text-slate-400 whitespace-nowrap">{entry.timestamp ? new Date(entry.timestamp).toLocaleString() : 'N/A'}</td>
+                                    <td className="p-3 text-slate-400 whitespace-nowrap font-mono text-xs">{entry.timestamp ? new Date(entry.timestamp).toLocaleString() : 'N/A'}</td>
                                     <td className="p-3 text-white">{entry.description}</td>
                                     <td className="p-3 text-right text-red-400 font-mono">{entry.debit > 0 ? entry.debit.toFixed(2) : '-'}</td>
                                     <td className="p-3 text-right text-green-400 font-mono">{entry.credit > 0 ? entry.credit.toFixed(2) : '-'}</td>
@@ -197,7 +313,7 @@ const LedgerTable: React.FC<{
                             )) : (
                                 <tr>
                                     <td colSpan={5} className="p-8 text-center text-slate-500">
-                                        {selectedDate ? `No ledger entries recorded on ${selectedDate}.` : 'No records in current daily cycle yet.'}
+                                        {isDateFiltered ? `No ledger entries recorded for ${dateRangeLabel}.` : 'No records in current daily cycle yet.'}
                                     </td>
                                 </tr>
                             )}
@@ -212,7 +328,7 @@ const LedgerTable: React.FC<{
 export const UserForm: React.FC<{ 
     user?: User; 
     users: User[]; 
-    onSave: (user: User, originalId?: string, initialDeposit?: number) => Promise<void>; 
+    onSave: (user: User, originalId?: string, initialDeposit?: number) => Promise<any>; 
     onCancel: () => void; 
     dealerPrizeRates: PrizeRates, 
     dealerId: string;
@@ -270,7 +386,7 @@ export const UserForm: React.FC<{
             return;
         }
 
-        const activePass = user ? (password || user.password) : password;
+        const activePass = user ? password : password;
         
         if (!user && !password) { showToast("⚠️ Password is required.", "error"); return; }
         if (password && password !== confirmPassword) { showToast("⚠️ Passwords do not match.", "error"); return; }
@@ -298,11 +414,11 @@ export const UserForm: React.FC<{
                 }
             } as User;
 
-            await onSave(userPayload, user?.id, user ? undefined : Number(formData.wallet) || 0);
-            showToast(user ? "✅ User updated successfully!" : "✅ User added successfully!", "success");
+            const result = await onSave(userPayload, user?.id, user ? undefined : Number(formData.wallet) || 0);
+            showToast(result?.message || (user ? "Update request sent to Admin for approval." : "New user request sent to Admin for approval."), "success");
             onCancel();
         } catch (err: any) {
-            showToast(`⚠️ ${err.message || 'ID might be taken globally. Operation failed.'}`, 'error');
+            showToast(`⚠️ ${err.message || 'Request could not be submitted.'}`, 'error');
         } finally {
             setIsLoading(false); 
         }
@@ -313,6 +429,10 @@ export const UserForm: React.FC<{
 
     return (
         <form onSubmit={handleSubmit} className="space-y-5">
+            <div className="bg-amber-500/10 border border-amber-500/30 rounded-xl p-3 text-xs text-amber-200 leading-relaxed">
+                <strong className="uppercase tracking-wider text-amber-300 block text-[10px] mb-0.5">Admin Approval Workflow</strong>
+                Submitting this form queues a request for Admin review. Existing balances, betting history, and ledgers stay unchanged until Admin approves.
+            </div>
             <div className="grid grid-cols-1 sm:grid-cols-2 gap-4">
                 <div className="sm:col-span-1">
                     <label className={labelClass}>Username / Login ID</label>
@@ -394,8 +514,8 @@ export const UserForm: React.FC<{
 
             <div className="flex justify-end gap-3 pt-2 border-t border-slate-700">
                 <button type="button" onClick={onCancel} className="flex-1 sm:flex-none px-6 py-2.5 rounded-lg bg-slate-700 hover:bg-slate-600 text-white font-bold text-sm transition-all">Cancel</button>
-                <button type="submit" disabled={isLoading} className="flex-[2] sm:flex-none px-10 py-2.5 rounded-lg bg-emerald-600 hover:bg-emerald-500 text-white font-black text-sm transition-all flex items-center justify-center gap-2 shadow-lg shadow-emerald-900/30">
-                    {isLoading ? <><div className="w-4 h-4 border-2 border-white/20 border-t-white rounded-full animate-spin"></div> Processing...</> : user ? "Update Profile" : "Create User"}
+                <button type="submit" disabled={isLoading} className="flex-[2] sm:flex-none px-8 py-2.5 rounded-lg bg-emerald-600 hover:bg-emerald-500 text-white font-black text-sm transition-all flex items-center justify-center gap-2 shadow-lg shadow-emerald-900/30">
+                    {isLoading ? <><div className="w-4 h-4 border-2 border-white/20 border-t-white rounded-full animate-spin"></div> Submitting...</> : user ? "Submit Edit Request" : "Submit User Request"}
                 </button>
             </div>
         </form>
@@ -407,8 +527,7 @@ const MoreOptionsDropdown: React.FC<{
     onEdit: () => void; 
     onLedger: () => void; 
     onToggleStatus: () => void; 
-    onDelete: () => void;
-}> = ({ user, onEdit, onLedger, onToggleStatus, onDelete }) => {
+}> = ({ user, onEdit, onLedger, onToggleStatus }) => {
     const [isOpen, setIsOpen] = useState(false);
     const dropdownRef = useRef<HTMLDivElement>(null);
 
@@ -422,17 +541,16 @@ const MoreOptionsDropdown: React.FC<{
 
     return (
         <div className="relative inline-block" ref={dropdownRef}>
-            <button onClick={() => setIsOpen(!isOpen)} className="p-2 hover:bg-slate-700/50 rounded-lg transition-all text-slate-400 hover:text-white border border-transparent hover:border-slate-600">
+            <button type="button" onClick={() => setIsOpen(!isOpen)} aria-label="User actions" className="min-h-[40px] min-w-[40px] inline-flex items-center justify-center p-2 hover:bg-slate-700/50 rounded-lg transition-all text-slate-400 hover:text-white border border-transparent hover:border-slate-600">
                 <svg xmlns="http://www.w3.org/2000/svg" className="h-5 w-5" viewBox="0 0 20 20" fill="currentColor"><path d="M10 6a2 2 0 110-4 2 2 0 010 4zM10 12a2 2 0 110-4 2 2 0 010 4zM10 18a2 2 0 110-4 2 2 0 010 4z" /></svg>
             </button>
             {isOpen && (
-                <div className="absolute right-0 mt-2 w-44 bg-slate-800 border border-slate-700 rounded-xl shadow-2xl z-[60] overflow-hidden animate-fade-in divide-y divide-slate-700/50">
-                    <button onClick={() => { onEdit(); setIsOpen(false); }} className={`${btnClass} text-sky-400`}>Edit Account</button>
-                    <button onClick={() => { onLedger(); setIsOpen(false); }} className={`${btnClass} text-emerald-400`}>Transaction Ledger</button>
-                    <button onClick={() => { onToggleStatus(); setIsOpen(false); }} className={`${btnClass} ${user.isRestricted ? 'text-green-400' : 'text-amber-400'}`}>
+                <div className="absolute right-0 mt-2 w-48 bg-slate-800 border border-slate-700 rounded-xl shadow-2xl z-[60] overflow-hidden animate-fade-in divide-y divide-slate-700/50">
+                    <button type="button" onClick={() => { onEdit(); setIsOpen(false); }} className={`${btnClass} text-sky-400`}>Request Profile Edit</button>
+                    <button type="button" onClick={() => { onLedger(); setIsOpen(false); }} className={`${btnClass} text-emerald-400`}>Transaction Ledger</button>
+                    <button type="button" onClick={() => { onToggleStatus(); setIsOpen(false); }} className={`${btnClass} ${user.isRestricted ? 'text-green-400' : 'text-amber-400'}`}>
                         {user.isRestricted ? 'Unblock Access' : 'Restrict Access'}
                     </button>
-                    <button onClick={() => { onDelete(); setIsOpen(false); }} className={`${btnClass} text-red-500 hover:bg-red-950/30`}>Delete Account</button>
                 </div>
             )}
         </div>
@@ -442,8 +560,9 @@ const MoreOptionsDropdown: React.FC<{
 interface DealerPanelProps {
   dealer: Dealer;
   users: User[];
-  onSaveUser: (user: User, originalId?: string, initialDeposit?: number) => Promise<void>;
-  onDeleteUser: (uId: string) => Promise<void>;
+  onSaveUser: (user: User, originalId?: string, initialDeposit?: number) => Promise<any>;
+  userRequests?: UserChangeRequest[];
+  onCancelUserRequest?: (requestId: string) => Promise<any>;
   topUpUserWallet: (userId: string, amount: number) => Promise<void>;
   withdrawFromUserWallet: (userId: string, amount: number) => Promise<void>;
   toggleAccountRestriction: (userId: string, userType: 'user') => Promise<void> | void;
@@ -453,7 +572,23 @@ interface DealerPanelProps {
   isLoaded?: boolean;
 }
 
-const DealerPanel: React.FC<DealerPanelProps> = ({ dealer, users, onSaveUser, onDeleteUser, topUpUserWallet, withdrawFromUserWallet, toggleAccountRestriction, bets, games, placeBetAsDealer, isLoaded = false }) => {
+type DealerUserSortKey = 'name' | 'id' | 'balance' | 'commission' | 'played' | 'won';
+type DealerRequestSortKey = 'date' | 'name' | 'status' | 'type';
+
+const DealerPanel: React.FC<DealerPanelProps> = ({
+    dealer,
+    users,
+    onSaveUser,
+    userRequests = [],
+    onCancelUserRequest,
+    topUpUserWallet,
+    withdrawFromUserWallet,
+    toggleAccountRestriction,
+    bets,
+    games,
+    placeBetAsDealer,
+    isLoaded = false
+}) => {
   const { fetchWithAuth } = useAuth();
   const [activeTab, setActiveTab] = useState('users');
   const [isUserModalOpen, setIsUserModalOpen] = useState(false);
@@ -462,31 +597,17 @@ const DealerPanel: React.FC<DealerPanelProps> = ({ dealer, users, onSaveUser, on
   const [isWithdrawalModalOpen, setIsWithdrawalModalOpen] = useState(false);
   const [viewingUserLedgerFor, setViewingUserLedgerFor] = useState<User | null>(null);
   const [searchQuery, setSearchQuery] = useState('');
+  const [userSort, setUserSort] = useState<SortState<DealerUserSortKey>>({ key: 'name', direction: 'asc' });
+  const [requestFilter, setRequestFilter] = useState<'ALL' | 'PENDING' | 'APPROVED' | 'REJECTED' | 'CANCELLED'>('ALL');
+  const [requestSort, setRequestSort] = useState<SortState<DealerRequestSortKey>>({ key: 'date', direction: 'desc' });
+  const [cancellingReqId, setCancellingReqId] = useState<string | null>(null);
   const [toast, setToast] = useState<{ msg: string; type: 'success' | 'error' } | null>(null);
-  const [userPendingDelete, setUserPendingDelete] = useState<User | null>(null);
-  const [isDeletingUser, setIsDeletingUser] = useState(false);
 
   const safeUsers = useMemo(() => Array.isArray(users) ? users : [], [users]);
-  const safeDealer = dealer || { id: '', name: '', prizeRates: {}, ledger: [] };
+  const safeRequests = useMemo(() => Array.isArray(userRequests) ? userRequests : [], [userRequests]);
+  const safeDealer = dealer || { id: '', name: '', prizeRates: {}, ledger: [], commissionRate: 0, wallet: 0 };
 
   const showToast = (msg: string, type: 'success' | 'error') => setToast({ msg, type });
-
-  const dealerUsers = useMemo(() => {
-        return safeUsers
-            .filter(user => {
-                if (!user) return false;
-                const query = searchQuery.toLowerCase();
-                return (user.name || '').toLowerCase().includes(query) || (user.id || '').toLowerCase().includes(query) || (user.area || '').toLowerCase().includes(query);
-            });
-  }, [safeUsers, searchQuery]);
-
-  const tabs = [
-    { id: 'users', label: 'Users', icon: Icons.userGroup },
-    { id: 'monitor', label: 'Monitor', icon: Icons.eye },
-    { id: 'terminal', label: 'Terminal', icon: Icons.clipboardList },
-    { id: 'wallet', label: 'Wallet', icon: Icons.wallet },
-    { id: 'history', label: 'History', icon: Icons.bookOpen },
-  ];
 
   const userStatsById = useMemo(() => {
     const map = new Map<string, { played: number; userComm: number; dealerComm: number; won: number; betsCount: number }>();
@@ -506,43 +627,263 @@ const DealerPanel: React.FC<DealerPanelProps> = ({ dealer, users, onSaveUser, on
     return map;
   }, [bets]);
 
+  const dealerUsers = useMemo(() => {
+        const filtered = safeUsers
+            .filter(user => {
+                if (!user) return false;
+                const query = searchQuery.toLowerCase();
+                return (user.name || '').toLowerCase().includes(query) || (user.id || '').toLowerCase().includes(query) || (user.area || '').toLowerCase().includes(query);
+            });
+        return sortItems(filtered, userSort, {
+            name: (u) => u.name || '',
+            id: (u) => u.id || '',
+            balance: (u) => Number(u.wallet) || 0,
+            commission: (u) => Number(u.commissionRate) || 0,
+            played: (u) => userStatsById.get(String(u.id || '').toLowerCase())?.played || 0,
+            won: (u) => userStatsById.get(String(u.id || '').toLowerCase())?.won || 0,
+        });
+  }, [safeUsers, searchQuery, userSort, userStatsById]);
+
+  const pendingRequestUserIds = useMemo(() => {
+      const set = new Set<string>();
+      safeRequests.forEach(r => {
+          if (r.status === 'PENDING' && r.targetUserId) {
+              set.add(String(r.targetUserId).toLowerCase());
+          }
+      });
+      return set;
+  }, [safeRequests]);
+
+  const pendingRequestsCount = useMemo(() => safeRequests.filter(r => r.status === 'PENDING').length, [safeRequests]);
+
+  const filteredRequests = useMemo(() => {
+      const q = searchQuery.trim().toLowerCase();
+      const filtered = safeRequests.filter(r => {
+          if (requestFilter !== 'ALL' && r.status !== requestFilter) return false;
+          if (!q) return true;
+          return (
+              (r.targetUserId || '').toLowerCase().includes(q) ||
+              (r.payload?.name || '').toLowerCase().includes(q) ||
+              (r.adminNote || '').toLowerCase().includes(q)
+          );
+      });
+      return sortItems(filtered, requestSort, {
+          date: (r) => r.createdAt ? new Date(r.createdAt).getTime() : 0,
+          name: (r) => r.payload?.name || r.targetUserId || '',
+          status: (r) => r.status || '',
+          type: (r) => r.requestType || '',
+      });
+  }, [safeRequests, requestFilter, searchQuery, requestSort]);
+
+  const tabs = [
+    { id: 'users', label: 'Users', icon: Icons.userGroup },
+    { id: 'monitor', label: 'Monitor', icon: Icons.eye },
+    { id: 'terminal', label: 'Terminal', icon: Icons.clipboardList },
+    { id: 'wallet', label: 'Wallet', icon: Icons.wallet },
+    { id: 'dealerUserLedger', label: 'Dealer-User Ledger', icon: Icons.bookOpen },
+    { id: 'history', label: 'History', icon: Icons.bookOpen },
+  ];
+
   if (!dealer) return <div className="p-8 text-center text-slate-400">Loading dealer profile...</div>;
+
+  const dealerInitial = (safeDealer.name || safeDealer.id || 'D').charAt(0).toUpperCase();
 
   return (
     <div className="p-3 sm:p-6 lg:p-8 max-w-7xl mx-auto min-h-[85vh]">
       {toast && <Toast message={toast.msg} type={toast.type} onClose={() => setToast(null)} />}
       
-      <div className="flex flex-col md:flex-row justify-between items-start md:items-center mb-6 sm:mb-8 gap-4">
-          <div>
-              <h2 className="text-2xl sm:text-3xl font-black text-emerald-400 uppercase tracking-tighter">Dealer Panel</h2>
-              <p className="text-[11px] font-mono text-slate-400 mt-0.5 tabular-nums">
-                  Wallet: <strong className="text-emerald-400">PKR {(safeDealer.wallet || 0).toLocaleString(undefined, { minimumFractionDigits: 2 })}</strong> · Dealer Comm: <strong className="text-amber-400">{safeDealer.commissionRate ?? 0}%</strong>
-              </p>
+      {/* Responsive Dealer Identity & Navigation Header */}
+      <div className="bg-slate-900/70 border border-slate-700/80 rounded-2xl p-3.5 sm:p-5 mb-5 sm:mb-7 space-y-4">
+          <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-3">
+              <div className="flex items-center gap-3 min-w-0">
+                  {safeDealer.avatarUrl ? (
+                      <img
+                          src={safeDealer.avatarUrl}
+                          alt={safeDealer.name || safeDealer.id}
+                          className="w-12 h-12 sm:w-14 sm:h-14 rounded-xl object-cover border-2 border-emerald-500/50 shrink-0"
+                      />
+                  ) : (
+                      <div className="w-12 h-12 sm:w-14 sm:h-14 rounded-xl bg-emerald-600/20 border-2 border-emerald-500/50 flex items-center justify-center shrink-0">
+                          <span className="russo text-lg sm:text-2xl text-emerald-300">{dealerInitial}</span>
+                      </div>
+                  )}
+                  <div className="min-w-0 flex-1">
+                      <div className="flex flex-wrap items-center gap-2">
+                          <h2 className="text-lg sm:text-2xl font-black text-white uppercase tracking-tight truncate">
+                              {safeDealer.name || safeDealer.id}
+                          </h2>
+                          <span className="text-[10px] font-black uppercase tracking-widest text-emerald-400">
+                              Dealer Panel
+                          </span>
+                      </div>
+                      <p className="text-[11px] font-mono text-slate-400 truncate mt-0.5">
+                          ID: <span className="text-slate-200">{safeDealer.id}</span>
+                          {safeDealer.area ? ` · ${safeDealer.area}` : ''}
+                      </p>
+                  </div>
+              </div>
+
+              <div className="grid grid-cols-2 sm:flex sm:items-center gap-2.5 shrink-0">
+                  <div className="bg-slate-950/70 border border-emerald-500/25 rounded-xl px-3.5 py-2">
+                      <span className="block text-[9px] font-black uppercase tracking-widest text-slate-400">Available Wallet</span>
+                      <span className="font-mono font-black text-sm sm:text-base text-emerald-400 tabular-nums">
+                          PKR {(safeDealer.wallet || 0).toLocaleString(undefined, { minimumFractionDigits: 2, maximumFractionDigits: 2 })}
+                      </span>
+                  </div>
+                  <div className="bg-slate-950/70 border border-amber-500/25 rounded-xl px-3.5 py-2">
+                      <span className="block text-[9px] font-black uppercase tracking-widest text-slate-400">Dealer Comm</span>
+                      <span className="font-mono font-black text-sm sm:text-base text-amber-400 tabular-nums">
+                          {safeDealer.commissionRate ?? 0}%
+                      </span>
+                  </div>
+              </div>
           </div>
-          <div className="bg-slate-800/50 p-1 rounded-lg flex items-center space-x-1 border border-slate-700 w-full md:w-auto overflow-x-auto no-scrollbar">
+
+          <div className="bg-slate-800/50 p-1 rounded-xl flex items-center gap-1 border border-slate-700 w-full overflow-x-auto no-scrollbar">
             {tabs.map(tab => (
-                <button key={tab.id} type="button" onClick={() => setActiveTab(tab.id)} className={`shrink-0 whitespace-nowrap flex items-center space-x-2 py-2 px-3 sm:px-4 text-[10px] sm:text-xs font-black uppercase tracking-widest rounded-md transition-all ${activeTab === tab.id ? 'bg-emerald-600 text-white shadow-lg' : 'text-slate-400 hover:bg-slate-700 hover:text-white'}`}>
-                    {tab.icon} <span>{tab.label}</span>
+                <button
+                    key={tab.id}
+                    type="button"
+                    onClick={() => setActiveTab(tab.id)}
+                    className={`min-h-[40px] shrink-0 whitespace-nowrap flex items-center gap-2 py-2 px-3.5 sm:px-4 text-[10px] sm:text-xs font-black uppercase tracking-widest rounded-lg transition-all ${activeTab === tab.id ? 'bg-emerald-600 text-white shadow-lg' : 'text-slate-400 hover:bg-slate-700 hover:text-white'}`}
+                >
+                    {tab.icon}
+                    <span>{tab.label}</span>
+                    {tab.id === 'users' && pendingRequestsCount > 0 && (
+                        <span className="ml-1 px-1.5 py-0.5 rounded bg-amber-500 text-slate-950 text-[9px] font-black leading-none tabular-nums">
+                            {pendingRequestsCount}
+                        </span>
+                    )}
                 </button>
             ))}
           </div>
       </div>
       
       {activeTab === 'users' && (
-        <div className="animate-fade-in">
-           <div className="flex flex-col sm:flex-row justify-between items-stretch sm:items-center mb-4 gap-3">
-            <h3 className="text-lg sm:text-xl font-bold text-white flex items-center gap-2">Managed Users <span className="bg-slate-800 px-2 py-0.5 rounded text-xs text-emerald-400 font-mono">{dealerUsers.length}</span></h3>
-            <div className="flex gap-2">
-                <div className="relative flex-grow sm:w-64">
+        <div className="animate-fade-in space-y-6">
+           <div className="flex flex-col lg:flex-row justify-between items-stretch lg:items-center gap-3">
+            <h3 className="text-lg sm:text-xl font-bold text-white flex items-center gap-2">
+                Managed Users
+                <span className="bg-slate-800 px-2 py-0.5 rounded text-xs text-emerald-400 font-mono tabular-nums">{dealerUsers.length}</span>
+            </h3>
+            <div className="flex flex-wrap items-center gap-2">
+                <div className="relative flex-grow sm:w-56">
                     <span className="absolute inset-y-0 left-0 flex items-center pl-3 text-slate-500">{Icons.search}</span>
-                    <input type="text" placeholder="Search accounts..." value={searchQuery} onChange={(e) => setSearchQuery(e.target.value)} className="bg-slate-800 p-2 pl-10 rounded-lg border border-slate-700 text-white w-full text-xs focus:ring-1 focus:ring-emerald-500" />
+                    <input
+                        type="text"
+                        placeholder="Search accounts..."
+                        value={searchQuery}
+                        onChange={(e) => setSearchQuery(e.target.value)}
+                        className="min-h-[40px] bg-slate-800 p-2 pl-10 rounded-xl border border-slate-700 text-white w-full text-xs focus:ring-1 focus:ring-emerald-500 outline-none"
+                    />
                 </div>
-                <button onClick={() => { setSelectedUser(undefined); setIsUserModalOpen(true); }} className="bg-emerald-600 hover:bg-emerald-500 text-white p-2 rounded-lg font-black px-4 sm:px-6 transition-all shadow-xl shadow-emerald-900/20 whitespace-nowrap text-xs uppercase tracking-widest">New User</button>
+                <SortControl
+                    options={[
+                        { key: 'name', label: 'Name' },
+                        { key: 'balance', label: 'Balance' },
+                        { key: 'commission', label: 'Comm %' },
+                        { key: 'played', label: 'Played' },
+                        { key: 'won', label: 'Won' },
+                        { key: 'id', label: 'User ID' },
+                    ]}
+                    value={userSort}
+                    onChange={setUserSort}
+                    variant="dealer"
+                />
+                <button
+                    type="button"
+                    onClick={() => { setSelectedUser(undefined); setIsUserModalOpen(true); }}
+                    className="min-h-[40px] bg-emerald-600 hover:bg-emerald-500 text-white py-2 px-4 sm:px-6 rounded-xl font-black transition-all shadow-xl shadow-emerald-900/20 whitespace-nowrap text-xs uppercase tracking-widest"
+                >
+                    New User
+                </button>
             </div>
           </div>
 
           <div className="bg-slate-800/40 rounded-xl overflow-hidden border border-slate-700 backdrop-blur-sm shadow-2xl">
-            <div className="overflow-x-auto mobile-scroll-x">
+            {/* Mobile User Cards */}
+            <div className="md:hidden divide-y divide-slate-800">
+                {!isLoaded ? (
+                    <div className="p-10 text-center text-slate-500 font-bold animate-pulse text-xs uppercase tracking-widest">Synchronizing Encrypted Data...</div>
+                ) : dealerUsers.length === 0 ? (
+                    <div className="p-10 text-center text-slate-500 font-bold text-xs uppercase tracking-widest">No users found in your network.</div>
+                ) : dealerUsers.map(user => {
+                    const uStats = userStatsById.get(String(user.id || '').toLowerCase()) || { played: 0, userComm: 0, dealerComm: 0, won: 0, betsCount: 0 };
+                    const hasPendingEdit = pendingRequestUserIds.has(String(user.id || '').toLowerCase());
+                    return (
+                        <div key={user.id} className="p-4 space-y-3">
+                            <div className="flex items-start justify-between gap-2">
+                                <div className="min-w-0">
+                                    <div className="flex flex-wrap items-center gap-2">
+                                        <p className="font-bold text-white text-sm truncate">{user.name}</p>
+                                        <span className={`text-[10px] font-black uppercase ${user.isRestricted ? 'text-red-400' : 'text-emerald-400'}`}>
+                                            {user.isRestricted ? 'Locked' : 'Active'}
+                                        </span>
+                                        {hasPendingEdit && (
+                                            <span className="text-[10px] font-black uppercase text-amber-400">Edit Pending</span>
+                                        )}
+                                    </div>
+                                    <p className="text-[11px] text-slate-400 font-mono uppercase">{user.id} · {user.area || '-'}</p>
+                                    <p className="text-[11px] text-slate-400 font-mono">{user.contact || '-'}</p>
+                                </div>
+                                <div className="bg-slate-900/90 border border-slate-700/80 px-2.5 py-1 rounded-lg text-[10px] font-mono shrink-0">
+                                    <span className="text-slate-500 uppercase mr-1">Pass:</span>
+                                    <span className="text-amber-300 font-bold select-all">{user.password || '—'}</span>
+                                </div>
+                            </div>
+
+                            <div className="grid grid-cols-3 gap-2 bg-slate-950/60 border border-slate-800 rounded-xl p-2.5 font-mono tabular-nums">
+                                <div>
+                                    <span className="block text-[9px] font-sans font-black uppercase text-slate-500">Balance</span>
+                                    <span className="text-xs font-black text-emerald-400">PKR {user.wallet.toLocaleString(undefined, { minimumFractionDigits: 2 })}</span>
+                                </div>
+                                <div className="text-center">
+                                    <span className="block text-[9px] font-sans font-black uppercase text-slate-500">Comm %</span>
+                                    <span className="text-xs font-black text-sky-400">{user.commissionRate ?? 0}%</span>
+                                </div>
+                                <div className="text-right">
+                                    <span className="block text-[9px] font-sans font-black uppercase text-slate-500">Earned</span>
+                                    <span className="text-xs font-bold text-white">PKR {uStats.userComm.toLocaleString(undefined, { maximumFractionDigits: 2 })}</span>
+                                </div>
+                            </div>
+
+                            <div className="grid grid-cols-3 gap-2">
+                                <button
+                                    type="button"
+                                    onClick={() => { setSelectedUser(user); setIsUserModalOpen(true); }}
+                                    className="min-h-[40px] rounded-lg bg-slate-800 hover:bg-slate-700 border border-slate-700 text-sky-400 text-[10px] font-black uppercase tracking-wider"
+                                >
+                                    Edit
+                                </button>
+                                <button
+                                    type="button"
+                                    onClick={() => setViewingUserLedgerFor(user)}
+                                    className="min-h-[40px] rounded-lg bg-slate-800 hover:bg-slate-700 border border-slate-700 text-emerald-400 text-[10px] font-black uppercase tracking-wider"
+                                >
+                                    Ledger
+                                </button>
+                                <button
+                                    type="button"
+                                    onClick={async () => {
+                                        try {
+                                            await toggleAccountRestriction(user.id, 'user');
+                                            showToast("Status updated.", "success");
+                                        } catch (err: any) {
+                                            showToast(err?.message || "Failed to update status.", "error");
+                                        }
+                                    }}
+                                    className={`min-h-[40px] rounded-lg bg-slate-800 hover:bg-slate-700 border border-slate-700 text-[10px] font-black uppercase tracking-wider ${user.isRestricted ? 'text-green-400' : 'text-amber-400'}`}
+                                >
+                                    {user.isRestricted ? 'Unblock' : 'Restrict'}
+                                </button>
+                            </div>
+                        </div>
+                    );
+                })}
+            </div>
+
+            {/* Desktop Users Table */}
+            <div className="hidden md:block overflow-x-auto">
                 <table className="w-full text-left min-w-[860px]">
                     <thead className="bg-slate-800/80 border-b border-slate-700">
                         <tr>
@@ -561,10 +902,14 @@ const DealerPanel: React.FC<DealerPanelProps> = ({ dealer, users, onSaveUser, on
                             <tr><td colSpan={6} className="p-12 text-center text-slate-500 font-bold text-xs uppercase tracking-widest">No users found in your network.</td></tr>
                         ) : dealerUsers.map(user => {
                             const uStats = userStatsById.get(String(user.id || '').toLowerCase()) || { played: 0, userComm: 0, dealerComm: 0, won: 0, betsCount: 0 };
+                            const hasPendingEdit = pendingRequestUserIds.has(String(user.id || '').toLowerCase());
                             return (
                             <tr key={user.id} className="hover:bg-slate-700/20 transition-all">
                                 <td className="p-4">
-                                    <div className="font-bold text-white text-sm">{user.name}</div>
+                                    <div className="flex items-center gap-2">
+                                        <span className="font-bold text-white text-sm">{user.name}</span>
+                                        {hasPendingEdit && <span className="text-[10px] font-black uppercase text-amber-400">· Edit Pending</span>}
+                                    </div>
                                     <div className="text-[10px] text-slate-500 font-mono tracking-tighter uppercase">{user.id}</div>
                                     <div className="mt-1 inline-flex items-center gap-1.5 bg-slate-900/90 border border-slate-700/80 px-2 py-0.5 rounded-md text-[10px] font-mono">
                                         <span className="text-slate-500 uppercase text-[9px] font-sans font-bold">Pass:</span>
@@ -593,8 +938,8 @@ const DealerPanel: React.FC<DealerPanelProps> = ({ dealer, users, onSaveUser, on
                                 </td>
                                 <td className="p-4 text-center">
                                     {user.isRestricted ? 
-                                        <span className="bg-red-500/10 text-red-500 text-[9px] px-2 py-0.5 rounded-full border border-red-500/20 font-black uppercase tracking-tighter">Locked</span> : 
-                                        <span className="bg-green-500/10 text-green-500 text-[9px] px-2 py-0.5 rounded-full border border-green-500/20 font-black uppercase tracking-tighter">Active</span>
+                                        <span className="text-red-400 text-[10px] font-black uppercase tracking-wider">Locked</span> : 
+                                        <span className="text-emerald-400 text-[10px] font-black uppercase tracking-wider">Active</span>
                                     }
                                 </td>
                                 <td className="p-4 text-right">
@@ -610,7 +955,6 @@ const DealerPanel: React.FC<DealerPanelProps> = ({ dealer, users, onSaveUser, on
                                                 showToast(err?.message || "Failed to update status.", "error");
                                             }
                                         }} 
-                                        onDelete={() => setUserPendingDelete(user)}
                                     />
                                 </td>
                             </tr>
@@ -620,13 +964,124 @@ const DealerPanel: React.FC<DealerPanelProps> = ({ dealer, users, onSaveUser, on
                 </table>
             </div>
           </div>
-          <div className="mt-6 flex flex-wrap justify-end gap-3">
-                <button onClick={() => setIsTopUpModalOpen(true)} className="flex-1 sm:flex-none bg-slate-800 hover:bg-emerald-900/30 text-emerald-400 border border-emerald-500/30 p-3 px-6 rounded-xl font-black transition-all flex items-center justify-center gap-2 text-xs uppercase tracking-widest">
+
+          <div className="flex flex-wrap justify-end gap-3">
+                <button type="button" onClick={() => setIsTopUpModalOpen(true)} className="min-h-[44px] flex-1 sm:flex-none bg-slate-800 hover:bg-emerald-900/30 text-emerald-400 border border-emerald-500/30 p-3 px-6 rounded-xl font-black transition-all flex items-center justify-center gap-2 text-xs uppercase tracking-widest">
                     {Icons.plus} Deposit
                 </button>
-                <button onClick={() => setIsWithdrawalModalOpen(true)} className="flex-1 sm:flex-none bg-slate-800 hover:bg-amber-900/30 text-amber-400 border border-amber-500/30 p-3 px-6 rounded-xl font-black transition-all flex items-center justify-center gap-2 text-xs uppercase tracking-widest">
+                <button type="button" onClick={() => setIsWithdrawalModalOpen(true)} className="min-h-[44px] flex-1 sm:flex-none bg-slate-800 hover:bg-amber-900/30 text-amber-400 border border-amber-500/30 p-3 px-6 rounded-xl font-black transition-all flex items-center justify-center gap-2 text-xs uppercase tracking-widest">
                     {Icons.minus} Withdraw
                 </button>
+          </div>
+
+          {/* Admin Approval Requests Queue (Dealer View) */}
+          <div className="bg-slate-800/40 rounded-2xl border border-slate-700 overflow-hidden shadow-2xl">
+              <div className="p-4 sm:p-5 border-b border-slate-700 flex flex-col lg:flex-row lg:items-center justify-between gap-3">
+                  <div>
+                      <h4 className="text-sm sm:text-base font-black text-white uppercase tracking-wider flex items-center gap-2">
+                          Admin Approval Requests
+                          <span className="bg-slate-900 px-2 py-0.5 rounded text-xs text-amber-400 font-mono tabular-nums">{filteredRequests.length}</span>
+                      </h4>
+                      <p className="text-[11px] text-slate-400 mt-0.5">
+                          New user creations and profile edits apply only after Admin approval.
+                      </p>
+                  </div>
+                  <div className="flex flex-wrap items-center gap-2">
+                      {(['ALL', 'PENDING', 'APPROVED', 'REJECTED', 'CANCELLED'] as const).map(st => (
+                          <button
+                              key={st}
+                              type="button"
+                              onClick={() => setRequestFilter(st)}
+                              className={`min-h-[36px] px-3 py-1 rounded-lg text-[10px] font-black uppercase tracking-wider transition-colors ${
+                                  requestFilter === st ? 'bg-emerald-600 text-white' : 'bg-slate-900/80 text-slate-400 hover:text-white border border-slate-700'
+                              }`}
+                          >
+                              {st}
+                          </button>
+                      ))}
+                      <SortControl
+                          options={[
+                              { key: 'date', label: 'Date' },
+                              { key: 'name', label: 'User' },
+                              { key: 'status', label: 'Status' },
+                              { key: 'type', label: 'Type' },
+                          ]}
+                          value={requestSort}
+                          onChange={setRequestSort}
+                          variant="dealer"
+                      />
+                  </div>
+              </div>
+
+              <div className="divide-y divide-slate-800">
+                  {filteredRequests.length === 0 ? (
+                      <div className="p-8 text-center text-slate-500 text-xs font-bold uppercase tracking-widest">
+                          No user approval requests in this filter.
+                      </div>
+                  ) : filteredRequests.map(req => {
+                      const isCreate = req.requestType === 'CREATE_USER';
+                      const statusColor =
+                          req.status === 'PENDING' ? 'text-amber-400' :
+                          req.status === 'APPROVED' ? 'text-emerald-400' :
+                          req.status === 'REJECTED' ? 'text-red-400' :
+                          'text-slate-400';
+                      return (
+                          <div key={req.id} className="p-4 flex flex-col sm:flex-row sm:items-center justify-between gap-3 hover:bg-slate-700/15">
+                              <div className="space-y-1 min-w-0">
+                                  <div className="flex flex-wrap items-center gap-2">
+                                      <span className={`text-[10px] font-black uppercase tracking-wider ${isCreate ? 'text-cyan-400' : 'text-sky-400'}`}>
+                                          {isCreate ? 'New User' : 'Profile Edit'}
+                                      </span>
+                                      <span className="text-sm font-bold text-white">{req.payload?.name || req.targetUserId}</span>
+                                      <span className="text-[11px] font-mono text-slate-400 uppercase">({req.targetUserId})</span>
+                                      <span className={`text-[10px] font-black uppercase tracking-wider ${statusColor}`}>
+                                          · {req.status}
+                                      </span>
+                                  </div>
+                                  <p className="text-[11px] font-mono text-slate-400">
+                                      Submitted: {new Date(req.createdAt).toLocaleString()}
+                                      {isCreate && Number(req.payload?.initialDeposit || 0) > 0 && (
+                                          <span className="text-emerald-400 ml-2">
+                                              · Initial Deposit: PKR {Number(req.payload.initialDeposit).toLocaleString(undefined, { minimumFractionDigits: 2 })}
+                                          </span>
+                                      )}
+                                      {!isCreate && (
+                                          <span className="text-slate-300 ml-2">
+                                              · Comm {req.payload?.commissionRate ?? 0}% · {req.payload?.area || '-'}
+                                          </span>
+                                      )}
+                                  </p>
+                                  {req.adminNote && (
+                                      <p className="text-xs text-amber-200/90 bg-slate-900/70 border border-slate-700 rounded-lg px-2.5 py-1.5 inline-block">
+                                          Admin Note: {req.adminNote}
+                                      </p>
+                                  )}
+                              </div>
+
+                              {req.status === 'PENDING' && onCancelUserRequest && (
+                                  <button
+                                      type="button"
+                                      disabled={cancellingReqId === req.id}
+                                      onClick={async () => {
+                                          setCancellingReqId(req.id);
+                                          try {
+                                              await onCancelUserRequest(req.id);
+                                              showToast("Pending request cancelled.", "success");
+                                          } catch (err: any) {
+                                              showToast(err?.message || "Failed to cancel request.", "error");
+                                          } finally {
+                                              setCancellingReqId(null);
+                                          }
+                                      }}
+                                      className="min-h-[40px] px-4 py-2 rounded-xl bg-slate-900 hover:bg-red-950/40 border border-slate-700 hover:border-red-500/40 text-red-400 text-[10px] font-black uppercase tracking-widest shrink-0 disabled:opacity-50"
+                                  >
+                                      {cancellingReqId === req.id ? 'Cancelling...' : 'Cancel Request'}
+                                  </button>
+                              )}
+                          </div>
+                      );
+                  })}
+              </div>
           </div>
         </div>
       )}
@@ -634,9 +1089,19 @@ const DealerPanel: React.FC<DealerPanelProps> = ({ dealer, users, onSaveUser, on
       {activeTab === 'monitor' && <div className="animate-fade-in"><DealerMonitorView dealer={safeDealer as Dealer} users={safeUsers} games={games} bets={bets} fetchWithAuth={fetchWithAuth} /></div>}
       {activeTab === 'terminal' && <div className="animate-fade-in"><BettingTerminalView users={safeUsers} games={games} placeBetAsDealer={placeBetAsDealer} showToast={showToast} /></div>}
       {activeTab === 'wallet' && <div className="animate-fade-in"><WalletView dealer={safeDealer as Dealer} fetchWithAuth={fetchWithAuth} /></div>}
+      {activeTab === 'dealerUserLedger' && (
+        <div className="animate-fade-in">
+          <DealerUserLedgerView
+            dealer={safeDealer as Dealer}
+            users={safeUsers}
+            fetchWithAuth={fetchWithAuth}
+            onViewUserLedger={(user) => setViewingUserLedgerFor(user)}
+          />
+        </div>
+      )}
       {activeTab === 'history' && <div className="animate-fade-in"><BetHistoryView bets={bets} games={games} users={safeUsers} fetchWithAuth={fetchWithAuth} /></div>}
 
-      <Modal isOpen={isUserModalOpen} onClose={() => setIsUserModalOpen(false)} title={selectedUser ? "Update Profile" : "Onboard New User"} themeColor="emerald">
+      <Modal isOpen={isUserModalOpen} onClose={() => setIsUserModalOpen(false)} title={selectedUser ? "Request Profile Edit" : "Request New User"} themeColor="emerald">
           <UserForm user={selectedUser} users={safeUsers} onSave={onSaveUser} onCancel={() => setIsUserModalOpen(false)} dealerPrizeRates={safeDealer.prizeRates as PrizeRates} dealerId={safeDealer.id} showToast={showToast} />
       </Modal>
 
@@ -661,37 +1126,6 @@ const DealerPanel: React.FC<DealerPanelProps> = ({ dealer, users, onSaveUser, on
             />
         </Modal>
       )}
-
-      <Modal isOpen={!!userPendingDelete} onClose={() => { if (!isDeletingUser) setUserPendingDelete(null); }} title="Confirm Account Deletion" themeColor="red">
-          <div className="space-y-5">
-              <p className="text-sm text-slate-300">
-                  Permanently delete <strong className="text-white">{userPendingDelete?.name}</strong> ({userPendingDelete?.id})? All bet history and ledger records for this account will be removed.
-              </p>
-              <div className="flex gap-3 pt-2">
-                  <button type="button" disabled={isDeletingUser} onClick={() => setUserPendingDelete(null)} className="flex-1 bg-slate-700 hover:bg-slate-600 text-white font-bold py-2.5 rounded-lg text-xs uppercase tracking-widest">Cancel</button>
-                  <button
-                      type="button"
-                      disabled={isDeletingUser}
-                      onClick={async () => {
-                          if (!userPendingDelete) return;
-                          setIsDeletingUser(true);
-                          try {
-                              await onDeleteUser(userPendingDelete.id);
-                              showToast("Account deleted successfully.", "success");
-                              setUserPendingDelete(null);
-                          } catch (e: any) {
-                              showToast(e?.message || "Error deleting account.", "error");
-                          } finally {
-                              setIsDeletingUser(false);
-                          }
-                      }}
-                      className="flex-1 bg-red-600 hover:bg-red-500 disabled:opacity-50 text-white font-black py-2.5 rounded-lg text-xs uppercase tracking-widest"
-                  >
-                      {isDeletingUser ? 'Deleting...' : 'Delete Account'}
-                  </button>
-              </div>
-          </div>
-      </Modal>
     </div>
   );
 };
@@ -896,15 +1330,21 @@ const DealerMonitorView: React.FC<{
     bets: Bet[];
     fetchWithAuth: (url: string, options?: RequestInit) => Promise<Response>;
 }> = ({ dealer, users, games, bets, fetchWithAuth }) => {
-    const [selectedDate, setSelectedDate] = useState('');
+    const [dateRange, setDateRange] = useState<DateRangeFilter>(EMPTY_DATE_RANGE);
     const [gameFilter, setGameFilter] = useState('ALL');
     const [searchTerm, setSearchTerm] = useState('');
     const [archiveBets, setArchiveBets] = useState<Bet[] | null>(null);
     const [isLoadingArchive, setIsLoadingArchive] = useState(false);
+    const [userPerfSort, setUserPerfSort] = useState<SortState<'won' | 'played' | 'name' | 'balance' | 'commRate' | 'userComm'>>({ key: 'won', direction: 'desc' });
+    const [marketSort, setMarketSort] = useState<SortState<'name' | 'played' | 'won' | 'dealerComm' | 'bets'>>({ key: 'name', direction: 'asc' });
+    const [betSort, setBetSort] = useState<SortState<'date' | 'stake' | 'payout' | 'user' | 'game'>>({ key: 'date', direction: 'desc' });
+
+    const isDateFiltered = hasDateRange(dateRange);
+    const dateRangeLabel = formatDateRangeLabel(dateRange);
 
     useEffect(() => {
         let cancelled = false;
-        if (!selectedDate) {
+        if (!isDateFiltered) {
             setArchiveBets(null);
             setIsLoadingArchive(false);
             return;
@@ -912,7 +1352,7 @@ const DealerMonitorView: React.FC<{
         const load = async () => {
             setIsLoadingArchive(true);
             try {
-                const res = await fetchWithAuth(`/api/dealer/bets?${buildDateQuery(selectedDate)}`);
+                const res = await fetchWithAuth(`/api/dealer/bets?${buildDateRangeQuery(dateRange)}`);
                 const data = await res.json();
                 if (!cancelled) {
                     setArchiveBets((data.bets || []).map((b: any) => ({ ...b, timestamp: new Date(b.timestamp) })));
@@ -925,29 +1365,37 @@ const DealerMonitorView: React.FC<{
         };
         load();
         return () => { cancelled = true; };
-    }, [selectedDate, fetchWithAuth]);
+    }, [dateRange, isDateFiltered, fetchWithAuth]);
 
-    const sourceBets = selectedDate ? (archiveBets || []) : (Array.isArray(bets) ? bets : []);
+    const sourceBets = isDateFiltered ? (archiveBets || []) : (Array.isArray(bets) ? bets : []);
     const gamesById = useMemo(() => new Map<string, Game>((games || []).map(g => [g.id, g])), [games]);
     const usersById = useMemo(() => new Map<string, User>((users || []).map(u => [String(u.id).toLowerCase(), u])), [users]);
     const q = searchTerm.trim().toLowerCase();
 
-    const scopedBets = useMemo(() => {
-        return [...sourceBets]
-            .sort((a, b) => new Date(b.timestamp).getTime() - new Date(a.timestamp).getTime())
-            .filter(b => {
-                const g = gamesById.get(b.gameId);
-                if (gameFilter !== 'ALL' && g?.name !== gameFilter) return false;
-                if (!q) return true;
-                const u = usersById.get(String(b.userId || '').toLowerCase());
-                return (
-                    (u?.name || '').toLowerCase().includes(q) ||
-                    (b.userId || '').toLowerCase().includes(q) ||
-                    (g?.name || '').toLowerCase().includes(q) ||
-                    (b.numbers || []).some(n => n.toLowerCase().includes(q))
-                );
-            });
+    const filteredBets = useMemo(() => {
+        return sourceBets.filter(b => {
+            const g = gamesById.get(b.gameId);
+            if (gameFilter !== 'ALL' && g?.name !== gameFilter) return false;
+            if (!q) return true;
+            const u = usersById.get(String(b.userId || '').toLowerCase());
+            return (
+                (u?.name || '').toLowerCase().includes(q) ||
+                (b.userId || '').toLowerCase().includes(q) ||
+                (g?.name || '').toLowerCase().includes(q) ||
+                (b.numbers || []).some(n => n.toLowerCase().includes(q))
+            );
+        });
     }, [sourceBets, gamesById, usersById, gameFilter, q]);
+
+    const scopedBets = useMemo(() => {
+        return sortItems(filteredBets, betSort, {
+            date: (b) => b.timestamp ? new Date(b.timestamp).getTime() : 0,
+            stake: (b) => Number(b.totalAmount) || 0,
+            payout: (b) => Number(b.payout) || 0,
+            user: (b) => usersById.get(String(b.userId || '').toLowerCase())?.name || b.userId || '',
+            game: (b) => gamesById.get(b.gameId)?.name || '',
+        });
+    }, [filteredBets, betSort, usersById, gamesById]);
 
     const kpis = useMemo(() => {
         let collection = 0;
@@ -957,7 +1405,7 @@ const DealerMonitorView: React.FC<{
         let winningTickets = 0;
         scopedBets.forEach(b => {
             const g = gamesById.get(b.gameId);
-            const isRef = Boolean(b.isRefunded || b.settlementStatus === 'NO_RESULT_REFUNDED' || (!b.settlementStatus && !selectedDate && g?.drawStatus === 'NO_RESULT_REFUNDED'));
+            const isRef = Boolean(b.isRefunded || b.settlementStatus === 'NO_RESULT_REFUNDED' || (!b.settlementStatus && !isDateFiltered && g?.drawStatus === 'NO_RESULT_REFUNDED'));
             if (isRef) return;
             collection += Number(b.totalAmount) || 0;
             dealerComm += Number(b.dealerCommission) || 0;
@@ -977,10 +1425,10 @@ const DealerMonitorView: React.FC<{
             netComm: Math.round(netComm * 100) / 100,
             winningTickets
         };
-    }, [scopedBets, gamesById, selectedDate]);
+    }, [scopedBets, gamesById, isDateFiltered]);
 
     const userMonitorRows = useMemo(() => {
-        return (users || [])
+        const rows = (users || [])
             .map(u => {
                 const uKey = String(u.id).toLowerCase();
                 const uBets = scopedBets.filter(b => String(b.userId || '').toLowerCase() === uKey);
@@ -990,7 +1438,7 @@ const DealerMonitorView: React.FC<{
                 let won = 0;
                 uBets.forEach(b => {
                     const g = gamesById.get(b.gameId);
-                    const isRef = Boolean(b.isRefunded || b.settlementStatus === 'NO_RESULT_REFUNDED' || (!b.settlementStatus && !selectedDate && g?.drawStatus === 'NO_RESULT_REFUNDED'));
+                    const isRef = Boolean(b.isRefunded || b.settlementStatus === 'NO_RESULT_REFUNDED' || (!b.settlementStatus && !isDateFiltered && g?.drawStatus === 'NO_RESULT_REFUNDED'));
                     if (isRef) return;
                     played += Number(b.totalAmount) || 0;
                     userComm += Number(b.userCommission) || 0;
@@ -1009,12 +1457,20 @@ const DealerMonitorView: React.FC<{
             .filter(row => {
                 if (!q) return true;
                 return row.user.name.toLowerCase().includes(q) || row.user.id.toLowerCase().includes(q) || row.betsCount > 0;
-            })
-            .sort((a, b) => b.won - a.won || b.played - a.played);
-    }, [users, scopedBets, gamesById, selectedDate, q]);
+            });
+
+        return sortItems(rows, userPerfSort, {
+            won: (r) => r.won,
+            played: (r) => r.played,
+            name: (r) => r.user.name || '',
+            balance: (r) => Number(r.user.wallet) || 0,
+            commRate: (r) => Number(r.user.commissionRate) || 0,
+            userComm: (r) => r.userComm,
+        });
+    }, [users, scopedBets, gamesById, isDateFiltered, q, userPerfSort]);
 
     const marketRows = useMemo(() => {
-        return (games || [])
+        const rows = (games || [])
             .filter(g => gameFilter === 'ALL' || g.name === gameFilter)
             .map(g => {
                 const gBets = scopedBets.filter(b => b.gameId === g.id);
@@ -1023,7 +1479,7 @@ const DealerMonitorView: React.FC<{
                 let userComm = 0;
                 let won = 0;
                 gBets.forEach(b => {
-                    const isRef = Boolean(b.isRefunded || b.settlementStatus === 'NO_RESULT_REFUNDED' || (!b.settlementStatus && !selectedDate && g.drawStatus === 'NO_RESULT_REFUNDED'));
+                    const isRef = Boolean(b.isRefunded || b.settlementStatus === 'NO_RESULT_REFUNDED' || (!b.settlementStatus && !isDateFiltered && g.drawStatus === 'NO_RESULT_REFUNDED'));
                     if (isRef) return;
                     played += Number(b.totalAmount) || 0;
                     dealerComm += Number(b.dealerCommission) || 0;
@@ -1049,24 +1505,32 @@ const DealerMonitorView: React.FC<{
                     won: Math.round(won * 100) / 100
                 };
             });
-    }, [games, gameFilter, scopedBets, selectedDate]);
+
+        return sortItems(rows, marketSort, {
+            name: (r) => r.game.name || '',
+            played: (r) => r.played,
+            won: (r) => r.won,
+            dealerComm: (r) => r.dealerComm,
+            bets: (r) => r.betsCount,
+        });
+    }, [games, gameFilter, scopedBets, isDateFiltered, marketSort]);
 
     return (
         <div className="space-y-6">
             <div className="bg-slate-800/50 border border-slate-700 rounded-2xl p-4 flex flex-wrap items-center justify-between gap-3">
                 <div className="flex flex-wrap items-center gap-2.5">
-                    <span className={`px-3 py-1 rounded-full text-[10px] font-black uppercase tracking-widest border ${
-                        selectedDate
+                    <span className={`px-3 py-1 rounded-lg text-[10px] font-black uppercase tracking-widest border ${
+                        isDateFiltered
                             ? 'bg-cyan-500/10 text-cyan-400 border-cyan-500/20'
                             : 'bg-emerald-500/10 text-emerald-400 border-emerald-500/20'
                     }`}>
-                        {selectedDate ? `Archive: ${selectedDate}` : 'Live Dealer Monitor'}
+                        {isDateFiltered ? `Archive: ${dateRangeLabel}` : 'Live Dealer Monitor'}
                     </span>
                     <span className="text-[11px] font-mono text-slate-400">
-                        All clients, commission %, market draws, and winners in one tab
+                        Clients, commission %, market draws, and winners
                     </span>
                     {isLoadingArchive && (
-                        <span className="text-[10px] font-mono text-amber-400 animate-pulse">Loading date records...</span>
+                        <span className="text-[10px] font-mono text-amber-400 animate-pulse">Loading range records...</span>
                     )}
                 </div>
                 <div className="flex flex-wrap items-center gap-2 w-full sm:w-auto">
@@ -1075,12 +1539,12 @@ const DealerMonitorView: React.FC<{
                         value={searchTerm}
                         onChange={e => setSearchTerm(e.target.value)}
                         placeholder="Search user, game, #..."
-                        className="flex-1 sm:w-44 bg-slate-900 border border-slate-700 rounded-xl px-3 py-2 text-xs text-white focus:outline-none focus:border-emerald-500"
+                        className="min-h-[40px] flex-1 sm:w-44 bg-slate-900 border border-slate-700 rounded-xl px-3 py-2 text-xs text-white focus:outline-none focus:border-emerald-500"
                     />
                     <select
                         value={gameFilter}
                         onChange={e => setGameFilter(e.target.value)}
-                        className="bg-slate-900 border border-slate-700 rounded-xl px-3 py-2 text-xs text-white font-bold uppercase tracking-wider focus:outline-none"
+                        className="min-h-[40px] bg-slate-900 border border-slate-700 rounded-xl px-3 py-2 text-xs text-white font-bold uppercase tracking-wider focus:outline-none"
                         aria-label="Filter dealer monitor by market"
                     >
                         <option value="ALL">All Markets</option>
@@ -1088,19 +1552,18 @@ const DealerMonitorView: React.FC<{
                             <option key={g.id} value={g.name}>{g.name}</option>
                         ))}
                     </select>
-                    <input
-                        type="date"
-                        max={getTodayDateString()}
-                        value={selectedDate}
-                        onChange={e => setSelectedDate(e.target.value)}
-                        className="bg-slate-900 border border-slate-700 rounded-xl px-3 py-2 text-xs text-white focus:outline-none"
-                        aria-label="Filter dealer monitor by date"
+                    <DateRangePicker
+                        value={dateRange}
+                        onChange={setDateRange}
+                        inputClassName="bg-slate-900 border border-slate-700 rounded-xl px-2.5 py-2 text-xs text-white focus:outline-none focus:border-emerald-500"
+                        labelPrefix="Dealer monitor"
+                        compact
                     />
-                    {(selectedDate || gameFilter !== 'ALL' || searchTerm) && (
+                    {(isDateFiltered || gameFilter !== 'ALL' || searchTerm) && (
                         <button
                             type="button"
-                            onClick={() => { setSelectedDate(''); setGameFilter('ALL'); setSearchTerm(''); }}
-                            className="px-3.5 py-2 rounded-xl bg-slate-700 hover:bg-slate-600 text-white text-[10px] font-black uppercase tracking-widest"
+                            onClick={() => { setDateRange(EMPTY_DATE_RANGE); setGameFilter('ALL'); setSearchTerm(''); }}
+                            className="min-h-[40px] px-3.5 py-2 rounded-xl bg-slate-700 hover:bg-slate-600 text-white text-[10px] font-black uppercase tracking-widest"
                         >
                             Reset
                         </button>
@@ -1147,9 +1610,50 @@ const DealerMonitorView: React.FC<{
                 <div className="bg-slate-800/40 rounded-2xl border border-slate-700 overflow-hidden">
                     <div className="p-4 sm:p-5 border-b border-slate-700 flex flex-wrap justify-between items-center gap-2">
                         <h3 className="text-xs sm:text-sm font-black text-emerald-400 uppercase tracking-widest">User Commission % &amp; Performance</h3>
-                        <span className="text-[10px] font-mono text-slate-400">{userMonitorRows.length} user(s)</span>
+                        <SortControl
+                            options={[
+                                { key: 'won', label: 'Won' },
+                                { key: 'played', label: 'Played' },
+                                { key: 'name', label: 'Name' },
+                                { key: 'balance', label: 'Balance' },
+                                { key: 'commRate', label: 'Comm %' },
+                                { key: 'userComm', label: 'Earned' },
+                            ]}
+                            value={userPerfSort}
+                            onChange={setUserPerfSort}
+                            variant="dealer"
+                        />
                     </div>
-                    <div className="overflow-x-auto max-h-[360px] overflow-y-auto">
+                    <div className="md:hidden divide-y divide-slate-800 max-h-[380px] overflow-y-auto font-mono text-xs tabular-nums">
+                        {userMonitorRows.length === 0 ? (
+                            <div className="p-8 text-center text-slate-500 uppercase tracking-widest">No matching users</div>
+                        ) : userMonitorRows.map(({ user, betsCount, played, userComm, won }) => (
+                            <div key={user.id} className="p-3.5 space-y-2">
+                                <div className="flex items-center justify-between gap-2">
+                                    <div>
+                                        <p className="text-white font-bold uppercase">{user.name}</p>
+                                        <p className="text-[10px] text-slate-400">{user.id} · {betsCount} bet(s) · {user.commissionRate ?? 0}%</p>
+                                    </div>
+                                    <span className="text-xs font-black text-white">Bal: PKR {(user.wallet || 0).toLocaleString()}</span>
+                                </div>
+                                <div className="grid grid-cols-3 gap-2 bg-slate-950/60 border border-slate-800 rounded-lg p-2">
+                                    <div>
+                                        <span className="block text-[9px] font-sans text-slate-500 uppercase">Played</span>
+                                        <span className="text-slate-200 font-bold">PKR {played.toLocaleString()}</span>
+                                    </div>
+                                    <div className="text-center">
+                                        <span className="block text-[9px] font-sans text-slate-500 uppercase">User Got</span>
+                                        <span className="text-amber-400 font-bold">PKR {userComm.toLocaleString()}</span>
+                                    </div>
+                                    <div className="text-right">
+                                        <span className="block text-[9px] font-sans text-slate-500 uppercase">Won</span>
+                                        <span className="text-emerald-400 font-black">PKR {won.toLocaleString()}</span>
+                                    </div>
+                                </div>
+                            </div>
+                        ))}
+                    </div>
+                    <div className="hidden md:block overflow-x-auto max-h-[360px] overflow-y-auto">
                         <table className="w-full text-left min-w-[600px]">
                             <thead className="bg-slate-800/80 sticky top-0">
                                 <tr>
@@ -1186,9 +1690,56 @@ const DealerMonitorView: React.FC<{
                 <div className="bg-slate-800/40 rounded-2xl border border-slate-700 overflow-hidden">
                     <div className="p-4 sm:p-5 border-b border-slate-700 flex flex-wrap justify-between items-center gap-2">
                         <h3 className="text-xs sm:text-sm font-black text-white uppercase tracking-widest">Markets Live Status &amp; Volume</h3>
-                        <span className="text-[10px] font-mono text-slate-400">{marketRows.length} market(s)</span>
+                        <SortControl
+                            options={[
+                                { key: 'name', label: 'Name' },
+                                { key: 'played', label: 'Played' },
+                                { key: 'won', label: 'Won' },
+                                { key: 'dealerComm', label: 'D. Comm' },
+                                { key: 'bets', label: 'Bets' },
+                            ]}
+                            value={marketSort}
+                            onChange={setMarketSort}
+                            variant="dealer"
+                        />
                     </div>
-                    <div className="overflow-x-auto max-h-[360px] overflow-y-auto">
+                    <div className="md:hidden divide-y divide-slate-800 max-h-[380px] overflow-y-auto font-mono text-xs tabular-nums">
+                        {marketRows.map(({ game, statusLabel, betsCount, played, dealerComm, won }) => (
+                            <div key={game.id} className="p-3.5 space-y-2">
+                                <div className="flex items-center justify-between gap-2">
+                                    <div>
+                                        <p className="text-white font-bold uppercase">{game.name}</p>
+                                        <p className="text-[10px] text-slate-400">{formatTime12h(game.drawTime)} · {betsCount} bets</p>
+                                    </div>
+                                    <div className="text-right">
+                                        <span className={`block text-[10px] font-black uppercase ${
+                                            statusLabel === 'SETTLED' ? 'text-emerald-400' :
+                                            statusLabel === 'OPEN' ? 'text-amber-400' :
+                                            statusLabel === 'REFUNDED' ? 'text-sky-400' :
+                                            statusLabel === 'OPEN DRAWN' ? 'text-purple-400' :
+                                            'text-slate-400'
+                                        }`}>{statusLabel}</span>
+                                        <span className="text-xs font-black text-amber-400">{game.winningNumber || (statusLabel === 'REFUNDED' ? 'REFUND' : 'PENDING')}</span>
+                                    </div>
+                                </div>
+                                <div className="grid grid-cols-3 gap-2 bg-slate-950/60 border border-slate-800 rounded-lg p-2">
+                                    <div>
+                                        <span className="block text-[9px] font-sans text-slate-500 uppercase">Played</span>
+                                        <span className="text-white font-bold">PKR {played.toLocaleString()}</span>
+                                    </div>
+                                    <div className="text-center">
+                                        <span className="block text-[9px] font-sans text-slate-500 uppercase">D. Comm</span>
+                                        <span className="text-amber-400 font-bold">PKR {dealerComm.toLocaleString()}</span>
+                                    </div>
+                                    <div className="text-right">
+                                        <span className="block text-[9px] font-sans text-slate-500 uppercase">Won</span>
+                                        <span className="text-emerald-400 font-black">PKR {won.toLocaleString()}</span>
+                                    </div>
+                                </div>
+                            </div>
+                        ))}
+                    </div>
+                    <div className="hidden md:block overflow-x-auto max-h-[360px] overflow-y-auto">
                         <table className="w-full text-left min-w-[560px]">
                             <thead className="bg-slate-800/80 sticky top-0">
                                 <tr>
@@ -1230,10 +1781,63 @@ const DealerMonitorView: React.FC<{
 
             <div className="bg-slate-800/40 rounded-2xl border border-slate-700 overflow-hidden">
                 <div className="p-4 sm:p-5 border-b border-slate-700 flex flex-wrap justify-between items-center gap-2">
-                    <h3 className="text-xs sm:text-sm font-black text-white uppercase tracking-widest">All Client Bets &amp; Outcomes (Full Numbers)</h3>
-                    <span className="text-[10px] font-mono text-slate-400 tabular-nums">Showing {Math.min(scopedBets.length, 200)} of {scopedBets.length}</span>
+                    <div>
+                        <h3 className="text-xs sm:text-sm font-black text-white uppercase tracking-widest">All Client Bets &amp; Outcomes (Full Numbers)</h3>
+                        <span className="text-[10px] font-mono text-slate-400 tabular-nums">Showing {Math.min(scopedBets.length, 200)} of {scopedBets.length}</span>
+                    </div>
+                    <SortControl
+                        options={[
+                            { key: 'date', label: 'Date' },
+                            { key: 'stake', label: 'Amount' },
+                            { key: 'payout', label: 'Payout' },
+                            { key: 'user', label: 'User' },
+                            { key: 'game', label: 'Market' },
+                        ]}
+                        value={betSort}
+                        onChange={setBetSort}
+                        variant="dealer"
+                    />
                 </div>
-                <div className="overflow-x-auto max-h-[420px] overflow-y-auto">
+                <div className="md:hidden divide-y divide-slate-800 max-h-[460px] overflow-y-auto font-mono text-xs tabular-nums">
+                    {scopedBets.length === 0 ? (
+                        <div className="p-10 text-center text-slate-500 uppercase tracking-widest">No bets matching monitor filters</div>
+                    ) : scopedBets.slice(0, 200).map(bet => {
+                        const u = usersById.get(String(bet.userId || '').toLowerCase());
+                        const g = gamesById.get(bet.gameId);
+                        const isRef = Boolean(bet.isRefunded || bet.settlementStatus === 'NO_RESULT_REFUNDED' || (!bet.settlementStatus && !isDateFiltered && g?.drawStatus === 'NO_RESULT_REFUNDED'));
+                        const payout = isRef ? 0 : (Number(bet.payout) || 0);
+                        const isPending = !isRef && !bet.settlementStatus && (!g?.winningNumber || g.winningNumber.endsWith('_'));
+                        return (
+                            <div key={bet.id} className="p-3.5 space-y-2">
+                                <div className="flex items-start justify-between gap-2">
+                                    <div>
+                                        <p className="text-white font-bold uppercase">{u?.name || bet.userId}</p>
+                                        <p className="text-[10px] text-sky-400 font-bold">{g?.name || 'Game'} [{bet.subGameType}]</p>
+                                    </div>
+                                    <span className="text-[10px] text-slate-400">{new Date(bet.timestamp).toLocaleTimeString()}</span>
+                                </div>
+                                <p className="text-[11px] text-slate-200 break-words leading-relaxed bg-slate-950/60 border border-slate-800 rounded-lg p-2">
+                                    {Array.isArray(bet.numbers) ? bet.numbers.join(', ') : ''}
+                                </p>
+                                <div className="grid grid-cols-3 gap-2 text-[11px]">
+                                    <div>
+                                        <span className="block text-[9px] font-sans text-slate-500 uppercase">Stake</span>
+                                        <span className="text-white font-bold">PKR {(bet.totalAmount || 0).toLocaleString()}</span>
+                                    </div>
+                                    <div className="text-center">
+                                        <span className="block text-[9px] font-sans text-slate-500 uppercase">U. Comm</span>
+                                        <span className="text-sky-400">{!isRef && Number(bet.userCommission) > 0 ? `+${Number(bet.userCommission).toFixed(2)}` : '-'}</span>
+                                    </div>
+                                    <div className="text-right font-bold">
+                                        <span className="block text-[9px] font-sans text-slate-500 uppercase">Outcome</span>
+                                        {isRef ? <span className="text-sky-400">Refunded</span> : payout > 0 ? <span className="text-emerald-400">+{payout.toLocaleString()}</span> : isPending ? <span className="text-amber-400">Live</span> : <span className="text-slate-500">Closed</span>}
+                                    </div>
+                                </div>
+                            </div>
+                        );
+                    })}
+                </div>
+                <div className="hidden md:block overflow-x-auto max-h-[420px] overflow-y-auto">
                     <table className="w-full text-left min-w-[740px]">
                         <thead className="bg-slate-800/80 sticky top-0">
                             <tr>
@@ -1249,7 +1853,7 @@ const DealerMonitorView: React.FC<{
                             {scopedBets.slice(0, 200).map(bet => {
                                 const u = usersById.get(String(bet.userId || '').toLowerCase());
                                 const g = gamesById.get(bet.gameId);
-                                const isRef = Boolean(bet.isRefunded || bet.settlementStatus === 'NO_RESULT_REFUNDED' || (!bet.settlementStatus && !selectedDate && g?.drawStatus === 'NO_RESULT_REFUNDED'));
+                                const isRef = Boolean(bet.isRefunded || bet.settlementStatus === 'NO_RESULT_REFUNDED' || (!bet.settlementStatus && !isDateFiltered && g?.drawStatus === 'NO_RESULT_REFUNDED'));
                                 const payout = isRef ? 0 : (Number(bet.payout) || 0);
                                 const isPending = !isRef && !bet.settlementStatus && (!g?.winningNumber || g.winningNumber.endsWith('_'));
                                 return (
@@ -1297,15 +1901,433 @@ const DealerMonitorView: React.FC<{
     );
 };
 
-const BetHistoryView: React.FC<{ bets: Bet[], games: Game[], users: User[], fetchWithAuth: (url: string, options?: RequestInit) => Promise<Response> }> = ({ bets, games, users, fetchWithAuth }) => {
-    const [selectedDate, setSelectedDate] = useState('');
-    const [archiveBets, setArchiveBets] = useState<Bet[] | null>(null);
-    const [isLoadingArchive, setIsLoadingArchive] = useState(false);
+const DealerUserLedgerView: React.FC<{
+    dealer: Dealer;
+    users: User[];
+    fetchWithAuth: (url: string, options?: RequestInit) => Promise<Response>;
+    onViewUserLedger: (user: User) => void;
+}> = ({ dealer, users, fetchWithAuth, onViewUserLedger }) => {
+    const [dateRange, setDateRange] = useState<DateRangeFilter>(EMPTY_DATE_RANGE);
+    const [userFilter, setUserFilter] = useState('ALL');
+    const [txTypeFilter, setTxTypeFilter] = useState<'ALL_USER' | 'DEPOSIT' | 'WITHDRAWAL' | 'USER_COMM' | 'COLLECTION_COMM' | 'ALL'>('ALL_USER');
     const [searchTerm, setSearchTerm] = useState('');
+    const [archiveLedger, setArchiveLedger] = useState<LedgerEntry[] | null>(null);
+    const [isLoadingArchive, setIsLoadingArchive] = useState(false);
+    const [sort, setSort] = useState<SortState<'date' | 'user' | 'amount' | 'debit' | 'credit' | 'balance'>>({ key: 'date', direction: 'desc' });
+
+    const isDateFiltered = hasDateRange(dateRange);
+    const dateRangeLabel = formatDateRangeLabel(dateRange);
 
     useEffect(() => {
         let cancelled = false;
-        if (!selectedDate) {
+        if (!isDateFiltered) {
+            setArchiveLedger(null);
+            setIsLoadingArchive(false);
+            return;
+        }
+        const load = async () => {
+            setIsLoadingArchive(true);
+            try {
+                const res = await fetchWithAuth(`/api/dealer/ledger?${buildDateRangeQuery(dateRange)}`);
+                const data = await res.json();
+                if (!cancelled) {
+                    setArchiveLedger((data.entries || []).map((e: any) => ({ ...e, timestamp: new Date(e.timestamp) })));
+                }
+            } catch (e) {
+                if (!cancelled) setArchiveLedger([]);
+            } finally {
+                if (!cancelled) setIsLoadingArchive(false);
+            }
+        };
+        load();
+        return () => { cancelled = true; };
+    }, [dateRange, isDateFiltered, fetchWithAuth]);
+
+    const sortedUsersForMatch = useMemo(() => {
+        return [...(users || [])].sort((a, b) => (b.id?.length || 0) - (a.id?.length || 0) || (b.name?.length || 0) - (a.name?.length || 0));
+    }, [users]);
+
+    const classifyDealerLedgerEntry = (entry: LedgerEntry) => {
+        const desc = String(entry.description || '');
+        const lower = desc.toLowerCase();
+
+        const matchedUser = sortedUsersForMatch.find(u => {
+            const idLower = String(u.id || '').toLowerCase();
+            const nameLower = String(u.name || '').toLowerCase();
+            return (
+                (idLower && (lower.includes(`(${idLower})`) || lower.endsWith(`: ${idLower}`) || lower.includes(`: ${idLower} `))) ||
+                (nameLower && (lower.includes(`· ${nameLower}`) || lower.includes(`: ${nameLower}`)))
+            );
+        }) || null;
+
+        type Category = 'DEPOSIT' | 'WITHDRAWAL' | 'USER_COMM' | 'USER_COMM_REVERSAL' | 'COLLECTION_COMM' | 'COMM_REVERSAL' | 'OTHER';
+        let category: Category = 'OTHER';
+        let categoryLabel = 'Dealer Account';
+
+        if (lower.startsWith('user deposit:') || lower.startsWith('user allocation:')) {
+            category = 'DEPOSIT';
+            categoryLabel = lower.startsWith('user allocation:') ? 'Initial Allocation' : 'Deposit to User';
+        } else if (lower.startsWith('user payout:')) {
+            category = 'WITHDRAWAL';
+            categoryLabel = 'Withdrawal from User';
+        } else if (lower.startsWith('no-result user commission reversal')) {
+            category = 'USER_COMM_REVERSAL';
+            categoryLabel = 'User Comm Reversal';
+        } else if (lower.startsWith('user commission')) {
+            category = 'USER_COMM';
+            categoryLabel = 'User Commission Paid';
+        } else if (lower.startsWith('no-result commission reversal')) {
+            category = 'COMM_REVERSAL';
+            categoryLabel = 'Coll. Comm Reversal';
+        } else if (lower.startsWith('collection commission')) {
+            category = 'COLLECTION_COMM';
+            categoryLabel = 'Collection Commission';
+        } else if (lower.includes('admin')) {
+            categoryLabel = 'Admin ↔ Dealer';
+        }
+
+        const isUserTx = category !== 'OTHER' || !!matchedUser;
+        return { category, categoryLabel, matchedUser, isUserTx };
+    };
+
+    const rawSource = useMemo(() => {
+        return isDateFiltered ? (archiveLedger || []) : (Array.isArray(dealer?.ledger) ? dealer.ledger : []);
+    }, [isDateFiltered, archiveLedger, dealer?.ledger]);
+
+    const filteredRows = useMemo(() => {
+        const q = searchTerm.trim().toLowerCase();
+        const filtered = rawSource
+            .map(entry => ({ entry, ...classifyDealerLedgerEntry(entry) }))
+            .filter(item => {
+                if (txTypeFilter === 'ALL_USER' && !item.isUserTx) return false;
+                if (txTypeFilter === 'DEPOSIT' && item.category !== 'DEPOSIT') return false;
+                if (txTypeFilter === 'WITHDRAWAL' && item.category !== 'WITHDRAWAL') return false;
+                if (txTypeFilter === 'USER_COMM' && item.category !== 'USER_COMM' && item.category !== 'USER_COMM_REVERSAL') return false;
+                if (txTypeFilter === 'COLLECTION_COMM' && item.category !== 'COLLECTION_COMM' && item.category !== 'COMM_REVERSAL') return false;
+
+                if (userFilter !== 'ALL') {
+                    const targetIdLower = userFilter.toLowerCase();
+                    const targetUser = (users || []).find(u => u.id.toLowerCase() === targetIdLower);
+                    const descLower = String(item.entry.description || '').toLowerCase();
+                    const matches = item.matchedUser
+                        ? item.matchedUser.id.toLowerCase() === targetIdLower
+                        : (descLower.includes(targetIdLower) || (targetUser?.name && descLower.includes(targetUser.name.toLowerCase())));
+                    if (!matches) return false;
+                }
+
+                if (q) {
+                    const text = `${item.entry.description} ${item.categoryLabel} ${item.matchedUser?.name || ''} ${item.matchedUser?.id || ''}`.toLowerCase();
+                    if (!text.includes(q)) return false;
+                }
+                return true;
+            });
+
+        return sortItems(filtered, sort, {
+            date: (item) => item.entry.timestamp ? new Date(item.entry.timestamp).getTime() : 0,
+            user: (item) => item.matchedUser?.name || item.entry.description || '',
+            amount: (item) => Math.max(Number(item.entry.debit) || 0, Number(item.entry.credit) || 0),
+            debit: (item) => Number(item.entry.debit) || 0,
+            credit: (item) => Number(item.entry.credit) || 0,
+            balance: (item) => Number(item.entry.balance) || 0,
+        });
+    }, [rawSource, txTypeFilter, userFilter, users, searchTerm, sort]);
+
+    const totals = useMemo(() => {
+        let deposits = 0;
+        let withdrawals = 0;
+        let userComm = 0;
+        let userCommRev = 0;
+        let collComm = 0;
+        let collCommRev = 0;
+        rawSource.forEach(entry => {
+            const { category, matchedUser } = classifyDealerLedgerEntry(entry);
+            if (userFilter !== 'ALL') {
+                const targetIdLower = userFilter.toLowerCase();
+                const targetUser = (users || []).find(u => u.id.toLowerCase() === targetIdLower);
+                const descLower = String(entry.description || '').toLowerCase();
+                const matches = matchedUser
+                    ? matchedUser.id.toLowerCase() === targetIdLower
+                    : (descLower.includes(targetIdLower) || (targetUser?.name && descLower.includes(targetUser.name.toLowerCase())));
+                if (!matches) return;
+            }
+            if (category === 'DEPOSIT') deposits += Number(entry.debit) || 0;
+            else if (category === 'WITHDRAWAL') withdrawals += Number(entry.credit) || 0;
+            else if (category === 'USER_COMM') userComm += Number(entry.debit) || 0;
+            else if (category === 'USER_COMM_REVERSAL') userCommRev += Number(entry.credit) || 0;
+            else if (category === 'COLLECTION_COMM') collComm += Number(entry.credit) || 0;
+            else if (category === 'COMM_REVERSAL') collCommRev += Number(entry.debit) || 0;
+        });
+        const netUserComm = Math.round((userComm - userCommRev) * 100) / 100;
+        const netCollComm = Math.round((collComm - collCommRev) * 100) / 100;
+        const netFlow = Math.round((withdrawals - deposits) * 100) / 100;
+        return {
+            deposits: Math.round(deposits * 100) / 100,
+            withdrawals: Math.round(withdrawals * 100) / 100,
+            netUserComm,
+            netCollComm,
+            netFlow
+        };
+    }, [rawSource, userFilter, users]);
+
+    const selectedUserObj = userFilter !== 'ALL' ? (users || []).find(u => u.id === userFilter) : null;
+
+    return (
+        <div className="space-y-6">
+            <div className="bg-slate-800/50 border border-slate-700 rounded-2xl p-4 space-y-3">
+                <div className="flex flex-wrap items-center justify-between gap-3">
+                    <div className="flex flex-wrap items-center gap-2.5">
+                        <span className={`px-3 py-1 rounded-lg text-[10px] font-black uppercase tracking-widest border ${
+                            isDateFiltered
+                                ? 'bg-cyan-500/10 text-cyan-400 border-cyan-500/20'
+                                : 'bg-emerald-500/10 text-emerald-400 border-emerald-500/20'
+                        }`}>
+                            {isDateFiltered ? `Archive: ${dateRangeLabel}` : 'Current Daily Cycle'}
+                        </span>
+                        <span className="text-xs font-mono text-slate-400">Dealer Wallet ↔ Managed Users Ledger</span>
+                        {isLoadingArchive && (
+                            <span className="text-[10px] font-mono text-amber-400 animate-pulse">Loading range entries...</span>
+                        )}
+                    </div>
+                    <div className="flex flex-wrap items-center gap-2 w-full lg:w-auto">
+                        <input
+                            type="text"
+                            value={searchTerm}
+                            onChange={e => setSearchTerm(e.target.value)}
+                            placeholder="Search user or note..."
+                            className="min-h-[40px] flex-1 sm:w-44 bg-slate-900 border border-slate-700 rounded-xl px-3 py-2 text-xs text-white focus:outline-none focus:border-emerald-500"
+                        />
+                        <select
+                            value={userFilter}
+                            onChange={e => setUserFilter(e.target.value)}
+                            className="min-h-[40px] bg-slate-900 border border-slate-700 rounded-xl px-3 py-2 text-xs text-white font-bold uppercase tracking-wider focus:outline-none focus:border-emerald-500"
+                            aria-label="Filter dealer-user ledger by user"
+                        >
+                            <option value="ALL">All Users</option>
+                            {(users || []).map(u => (
+                                <option key={u.id} value={u.id}>{u.name} ({u.id})</option>
+                            ))}
+                        </select>
+                        <DateRangePicker
+                            value={dateRange}
+                            onChange={setDateRange}
+                            inputClassName="bg-slate-900 border border-slate-700 rounded-xl px-2.5 py-2 text-xs text-white focus:outline-none focus:border-emerald-500"
+                            labelPrefix="Dealer-User ledger"
+                            compact
+                        />
+                        {(isDateFiltered || userFilter !== 'ALL' || searchTerm || txTypeFilter !== 'ALL_USER') && (
+                            <button
+                                type="button"
+                                onClick={() => { setDateRange(EMPTY_DATE_RANGE); setUserFilter('ALL'); setSearchTerm(''); setTxTypeFilter('ALL_USER'); }}
+                                className="min-h-[40px] px-3.5 py-2 rounded-xl bg-slate-700 hover:bg-slate-600 text-white text-[10px] font-black uppercase tracking-widest"
+                            >
+                                Reset
+                            </button>
+                        )}
+                    </div>
+                </div>
+                <div className="flex flex-wrap items-center justify-between gap-2 pt-2 border-t border-slate-700/70">
+                    <div className="flex flex-wrap items-center gap-1.5">
+                        {[
+                            { id: 'ALL_USER', label: 'All Dealer ↔ User' },
+                            { id: 'DEPOSIT', label: 'Deposits Sent' },
+                            { id: 'WITHDRAWAL', label: 'Withdrawals Received' },
+                            { id: 'USER_COMM', label: 'User Commissions' },
+                            { id: 'COLLECTION_COMM', label: 'Collection Commissions' },
+                            { id: 'ALL', label: 'Full Dealer Ledger' }
+                        ].map(t => (
+                            <button
+                                key={t.id}
+                                type="button"
+                                onClick={() => setTxTypeFilter(t.id as any)}
+                                className={`min-h-[36px] px-3 py-1.5 rounded-xl text-[10px] font-black uppercase tracking-widest transition-all ${
+                                    txTypeFilter === t.id ? 'bg-emerald-600 text-white shadow-lg shadow-emerald-900/20' : 'bg-slate-900/70 text-slate-400 hover:text-white border border-slate-700'
+                                }`}
+                            >
+                                {t.label}
+                            </button>
+                        ))}
+                    </div>
+                    <SortControl
+                        options={[
+                            { key: 'date', label: 'Date' },
+                            { key: 'amount', label: 'Amount' },
+                            { key: 'balance', label: 'Balance' },
+                            { key: 'debit', label: 'Debit' },
+                            { key: 'credit', label: 'Credit' },
+                            { key: 'user', label: 'User' },
+                        ]}
+                        value={sort}
+                        onChange={setSort}
+                        variant="dealer"
+                    />
+                </div>
+            </div>
+
+            <div className="grid grid-cols-2 lg:grid-cols-4 gap-3 sm:gap-4">
+                <div className="bg-slate-800/50 border border-slate-700 rounded-2xl p-4 sm:p-5">
+                    <p className="text-[10px] font-black text-slate-400 uppercase tracking-widest mb-1">Deposits (Dealer → User)</p>
+                    <p className="text-lg sm:text-2xl font-black text-red-400 font-mono tabular-nums">PKR {totals.deposits.toLocaleString(undefined, { minimumFractionDigits: 2, maximumFractionDigits: 2 })}</p>
+                </div>
+                <div className="bg-slate-800/50 border border-slate-700 rounded-2xl p-4 sm:p-5">
+                    <p className="text-[10px] font-black text-slate-400 uppercase tracking-widest mb-1">Withdrawals (User → Dealer)</p>
+                    <p className="text-lg sm:text-2xl font-black text-emerald-400 font-mono tabular-nums">PKR {totals.withdrawals.toLocaleString(undefined, { minimumFractionDigits: 2, maximumFractionDigits: 2 })}</p>
+                </div>
+                <div className="bg-slate-800/50 border border-slate-700 rounded-2xl p-4 sm:p-5">
+                    <p className="text-[10px] font-black text-slate-400 uppercase tracking-widest mb-1">User Comm Paid</p>
+                    <p className="text-lg sm:text-2xl font-black text-sky-400 font-mono tabular-nums">PKR {totals.netUserComm.toLocaleString(undefined, { minimumFractionDigits: 2, maximumFractionDigits: 2 })}</p>
+                    <p className="text-[10px] font-mono text-amber-400 mt-0.5 tabular-nums">Coll. Comm Earned: +PKR {totals.netCollComm.toLocaleString(undefined, { minimumFractionDigits: 2, maximumFractionDigits: 2 })}</p>
+                </div>
+                <div className="bg-slate-800/50 border border-slate-700 rounded-2xl p-4 sm:p-5">
+                    <p className="text-[10px] font-black text-slate-400 uppercase tracking-widest mb-1">Net User Cash Flow</p>
+                    <p className={`text-lg sm:text-2xl font-black font-mono tabular-nums ${totals.netFlow >= 0 ? 'text-emerald-400' : 'text-amber-400'}`}>
+                        {totals.netFlow >= 0 ? '+' : '-'}PKR {Math.abs(totals.netFlow).toLocaleString(undefined, { minimumFractionDigits: 2, maximumFractionDigits: 2 })}
+                    </p>
+                    <p className="text-[10px] font-mono text-slate-400 mt-0.5">Withdrawals − Deposits</p>
+                </div>
+            </div>
+
+            <div className="bg-slate-800/40 rounded-2xl border border-slate-700 overflow-hidden shadow-2xl">
+                <div className="p-4 sm:p-5 border-b border-slate-700 flex flex-wrap justify-between items-center gap-3">
+                    <h3 className="text-xs sm:text-sm font-black text-white uppercase tracking-widest">
+                        Dealer to Users Transaction Ledger ({filteredRows.length})
+                    </h3>
+                    {selectedUserObj && (
+                        <button
+                            type="button"
+                            onClick={() => onViewUserLedger(selectedUserObj)}
+                            className="min-h-[36px] px-3.5 py-1.5 rounded-xl bg-cyan-500/15 border border-cyan-500/30 text-cyan-400 text-[10px] font-black uppercase tracking-widest hover:bg-cyan-500/25"
+                        >
+                            View {selectedUserObj.name}&apos;s Own Ledger
+                        </button>
+                    )}
+                </div>
+
+                {/* Redesigned Aligned Mobile Ledger Cards */}
+                <div className="md:hidden divide-y divide-slate-800 font-mono text-xs tabular-nums">
+                    {isLoadingArchive ? (
+                        <div className="p-10 text-center text-cyan-400 uppercase tracking-widest animate-pulse">Loading entries for {dateRangeLabel}...</div>
+                    ) : filteredRows.length === 0 ? (
+                        <div className="p-10 text-center text-slate-500 uppercase tracking-widest">No Dealer-to-User transactions recorded for this selection</div>
+                    ) : filteredRows.map(({ entry, category, categoryLabel, matchedUser }) => (
+                        <div key={entry.id} className="p-3.5 space-y-2.5 bg-slate-900/35">
+                            <div className="flex items-start justify-between gap-2">
+                                <div className="min-w-0">
+                                    <span className={`block text-[10px] font-black uppercase tracking-wider ${
+                                        category === 'DEPOSIT' ? 'text-red-400' :
+                                        category === 'WITHDRAWAL' ? 'text-emerald-400' :
+                                        category === 'USER_COMM' || category === 'COMM_REVERSAL' ? 'text-sky-400' :
+                                        category === 'COLLECTION_COMM' || category === 'USER_COMM_REVERSAL' ? 'text-amber-400' :
+                                        'text-slate-300'
+                                    }`}>{categoryLabel}</span>
+                                    {matchedUser && (
+                                        <button
+                                            type="button"
+                                            onClick={() => onViewUserLedger(matchedUser)}
+                                            className="text-left font-sans text-xs text-white font-bold uppercase hover:text-cyan-400 mt-0.5"
+                                        >
+                                            {matchedUser.name} <span className="text-[10px] font-mono text-slate-400">({matchedUser.id})</span>
+                                        </button>
+                                    )}
+                                </div>
+                                <span className="text-[10px] text-slate-400 shrink-0 text-right">{new Date(entry.timestamp).toLocaleString()}</span>
+                            </div>
+                            <p className="font-sans text-xs text-slate-200 break-words leading-snug">{entry.description}</p>
+                            <div className="grid grid-cols-3 gap-2 bg-slate-950/70 border border-slate-800 rounded-lg p-2.5">
+                                <div>
+                                    <span className="block text-[9px] font-sans font-black uppercase text-slate-500">Debit</span>
+                                    <span className={`text-xs font-bold ${entry.debit > 0 ? 'text-red-400' : 'text-slate-600'}`}>
+                                        {entry.debit > 0 ? `-${entry.debit.toLocaleString(undefined, { minimumFractionDigits: 2, maximumFractionDigits: 2 })}` : '—'}
+                                    </span>
+                                </div>
+                                <div className="text-center">
+                                    <span className="block text-[9px] font-sans font-black uppercase text-slate-500">Credit</span>
+                                    <span className={`text-xs font-bold ${entry.credit > 0 ? 'text-emerald-400' : 'text-slate-600'}`}>
+                                        {entry.credit > 0 ? `+${entry.credit.toLocaleString(undefined, { minimumFractionDigits: 2, maximumFractionDigits: 2 })}` : '—'}
+                                    </span>
+                                </div>
+                                <div className="text-right">
+                                    <span className="block text-[9px] font-sans font-black uppercase text-slate-500">Dealer Bal</span>
+                                    <span className="text-xs font-black text-white">
+                                        {entry.balance.toLocaleString(undefined, { minimumFractionDigits: 2, maximumFractionDigits: 2 })}
+                                    </span>
+                                </div>
+                            </div>
+                        </div>
+                    ))}
+                </div>
+
+                {/* Desktop table */}
+                <div className="hidden md:block overflow-x-auto">
+                    <table className="w-full text-left min-w-[780px] font-mono text-xs tabular-nums">
+                        <thead className="bg-slate-800/80 border-b border-slate-700">
+                            <tr>
+                                <th className="p-4 text-[9px] font-black text-slate-400 uppercase tracking-widest">Timestamp</th>
+                                <th className="p-4 text-[9px] font-black text-slate-400 uppercase tracking-widest">User</th>
+                                <th className="p-4 text-[9px] font-black text-slate-400 uppercase tracking-widest">Type</th>
+                                <th className="p-4 text-[9px] font-black text-slate-400 uppercase tracking-widest">Description</th>
+                                <th className="p-4 text-[9px] font-black text-slate-400 uppercase tracking-widest text-right">Debit (Out)</th>
+                                <th className="p-4 text-[9px] font-black text-slate-400 uppercase tracking-widest text-right">Credit (In)</th>
+                                <th className="p-4 text-[9px] font-black text-slate-400 uppercase tracking-widest text-right">Dealer Balance</th>
+                            </tr>
+                        </thead>
+                        <tbody className="divide-y divide-slate-800">
+                            {isLoadingArchive ? (
+                                <tr><td colSpan={7} className="p-12 text-center text-cyan-400 uppercase tracking-widest animate-pulse">Loading entries for {dateRangeLabel}...</td></tr>
+                            ) : filteredRows.length === 0 ? (
+                                <tr><td colSpan={7} className="p-12 text-center text-slate-500 uppercase tracking-widest">No Dealer-to-User transactions recorded for this selection</td></tr>
+                            ) : filteredRows.map(({ entry, category, categoryLabel, matchedUser }) => (
+                                <tr key={entry.id} className="hover:bg-slate-700/20 transition-colors">
+                                    <td className="p-4 text-slate-400 whitespace-nowrap">{new Date(entry.timestamp).toLocaleString()}</td>
+                                    <td className="p-4">
+                                        {matchedUser ? (
+                                            <button
+                                                type="button"
+                                                onClick={() => onViewUserLedger(matchedUser)}
+                                                className="text-left group"
+                                            >
+                                                <p className="text-white font-bold uppercase group-hover:text-cyan-400 transition-colors">{matchedUser.name}</p>
+                                                <p className="text-[10px] text-slate-500">{matchedUser.id}</p>
+                                            </button>
+                                        ) : (
+                                            <span className="text-slate-500 uppercase">Dealer Account</span>
+                                        )}
+                                    </td>
+                                    <td className="p-4">
+                                        <span className={`text-[10px] font-black uppercase ${
+                                            category === 'DEPOSIT' ? 'text-red-400' :
+                                            category === 'WITHDRAWAL' ? 'text-emerald-400' :
+                                            category === 'USER_COMM' || category === 'COMM_REVERSAL' ? 'text-sky-400' :
+                                            category === 'COLLECTION_COMM' || category === 'USER_COMM_REVERSAL' ? 'text-amber-400' :
+                                            'text-slate-300'
+                                        }`}>{categoryLabel}</span>
+                                    </td>
+                                    <td className="p-4 text-slate-200">{entry.description}</td>
+                                    <td className="p-4 text-right text-red-400">{entry.debit > 0 ? `-${entry.debit.toLocaleString(undefined, { minimumFractionDigits: 2 })}` : '-'}</td>
+                                    <td className="p-4 text-right text-emerald-400">{entry.credit > 0 ? `+${entry.credit.toLocaleString(undefined, { minimumFractionDigits: 2 })}` : '-'}</td>
+                                    <td className="p-4 text-right font-black text-white">PKR {entry.balance.toLocaleString(undefined, { minimumFractionDigits: 2 })}</td>
+                                </tr>
+                            ))}
+                        </tbody>
+                    </table>
+                </div>
+            </div>
+        </div>
+    );
+};
+
+const BetHistoryView: React.FC<{ bets: Bet[], games: Game[], users: User[], fetchWithAuth: (url: string, options?: RequestInit) => Promise<Response> }> = ({ bets, games, users, fetchWithAuth }) => {
+    const [dateRange, setDateRange] = useState<DateRangeFilter>(EMPTY_DATE_RANGE);
+    const [archiveBets, setArchiveBets] = useState<Bet[] | null>(null);
+    const [isLoadingArchive, setIsLoadingArchive] = useState(false);
+    const [searchTerm, setSearchTerm] = useState('');
+    const [sort, setSort] = useState<SortState<'date' | 'stake' | 'payout' | 'user' | 'game'>>({ key: 'date', direction: 'desc' });
+
+    const isDateFiltered = hasDateRange(dateRange);
+    const dateRangeLabel = formatDateRangeLabel(dateRange);
+
+    useEffect(() => {
+        let cancelled = false;
+        if (!isDateFiltered) {
             setArchiveBets(null);
             setIsLoadingArchive(false);
             return;
@@ -1313,7 +2335,7 @@ const BetHistoryView: React.FC<{ bets: Bet[], games: Game[], users: User[], fetc
         const load = async () => {
             setIsLoadingArchive(true);
             try {
-                const res = await fetchWithAuth(`/api/dealer/bets?${buildDateQuery(selectedDate)}`);
+                const res = await fetchWithAuth(`/api/dealer/bets?${buildDateRangeQuery(dateRange)}`);
                 const data = await res.json();
                 if (!cancelled) {
                     setArchiveBets((data.bets || []).map((b: any) => ({ ...b, timestamp: new Date(b.timestamp) })));
@@ -1326,12 +2348,12 @@ const BetHistoryView: React.FC<{ bets: Bet[], games: Game[], users: User[], fetc
         };
         load();
         return () => { cancelled = true; };
-    }, [selectedDate, fetchWithAuth]);
+    }, [dateRange, isDateFiltered, fetchWithAuth]);
 
     const filteredBets = useMemo(() => {
-        const source = selectedDate ? (archiveBets || []) : (Array.isArray(bets) ? bets : []);
+        const source = isDateFiltered ? (archiveBets || []) : (Array.isArray(bets) ? bets : []);
         const q = searchTerm.trim().toLowerCase();
-        return source.filter(bet => {
+        const filtered = source.filter(bet => {
             if (q) {
                 const user = users.find(u => u.id === bet.userId);
                 const game = games.find(g => g.id === bet.gameId);
@@ -1343,85 +2365,158 @@ const BetHistoryView: React.FC<{ bets: Bet[], games: Game[], users: User[], fetc
                 );
             }
             return true;
-        }).sort((a, b) => new Date(b.timestamp).getTime() - new Date(a.timestamp).getTime());
-    }, [bets, archiveBets, selectedDate, games, users, searchTerm]);
+        });
+
+        return sortItems(filtered, sort, {
+            date: (b) => b.timestamp ? new Date(b.timestamp).getTime() : 0,
+            stake: (b) => Number(b.totalAmount) || 0,
+            payout: (b) => Number(b.payout) || 0,
+            user: (b) => users.find(u => u.id === b.userId)?.name || b.userId || '',
+            game: (b) => games.find(g => g.id === b.gameId)?.name || '',
+        });
+    }, [bets, archiveBets, isDateFiltered, games, users, searchTerm, sort]);
 
     return (
         <div className="space-y-4">
             <div className="bg-slate-800/50 p-4 rounded-2xl border border-slate-700 flex flex-col lg:flex-row lg:items-center justify-between gap-3">
-                <span className={`px-3 py-1 rounded-full text-[10px] font-black uppercase tracking-widest border self-start lg:self-auto ${
-                    selectedDate
+                <span className={`px-3 py-1 rounded-lg text-[10px] font-black uppercase tracking-widest border self-start lg:self-auto ${
+                    isDateFiltered
                         ? 'bg-cyan-500/10 text-cyan-400 border-cyan-500/20'
                         : 'bg-emerald-500/10 text-emerald-400 border-emerald-500/20'
                 }`}>
-                    {selectedDate ? `Archive: ${selectedDate}` : 'Current Daily Cycle'}
+                    {isDateFiltered ? `Archive: ${dateRangeLabel}` : 'Current Daily Cycle'}
                 </span>
-                <div className="grid grid-cols-1 sm:grid-cols-3 gap-3 flex-grow lg:max-w-2xl">
-                    <input type="date" max={getTodayDateString()} value={selectedDate} onChange={e => setSelectedDate(e.target.value)} className="bg-slate-900 text-white p-2 rounded-xl text-[10px] border border-slate-700 font-bold uppercase tracking-widest" aria-label="Filter history by date" />
-                    <input type="text" value={searchTerm} onChange={e => setSearchTerm(e.target.value)} placeholder="Search user, game, #..." className="bg-slate-900 text-white p-2 rounded-xl text-[10px] border border-slate-700 font-bold uppercase tracking-widest" />
-                    <button onClick={() => {setSelectedDate(''); setSearchTerm('');}} className="bg-slate-700 text-white p-2 rounded-xl font-black text-[10px] uppercase tracking-widest hover:bg-slate-600 transition-all">Current Cycle</button>
+                <div className="flex flex-wrap items-center gap-2.5 flex-grow lg:justify-end">
+                    <DateRangePicker
+                        value={dateRange}
+                        onChange={setDateRange}
+                        inputClassName="bg-slate-900 text-white px-2.5 py-2 rounded-xl text-[10px] sm:text-xs border border-slate-700 font-bold"
+                        labelPrefix="History"
+                        compact
+                    />
+                    <input type="text" value={searchTerm} onChange={e => setSearchTerm(e.target.value)} placeholder="Search user, game, #..." className="min-h-[40px] bg-slate-900 text-white p-2 rounded-xl text-[10px] sm:text-xs border border-slate-700 font-bold flex-1 sm:flex-none sm:w-44" />
+                    <SortControl
+                        options={[
+                            { key: 'date', label: 'Date' },
+                            { key: 'stake', label: 'Amount' },
+                            { key: 'payout', label: 'Payout' },
+                            { key: 'user', label: 'User' },
+                            { key: 'game', label: 'Game' },
+                        ]}
+                        value={sort}
+                        onChange={setSort}
+                        variant="dealer"
+                    />
+                    <button type="button" onClick={() => {setDateRange(EMPTY_DATE_RANGE); setSearchTerm('');}} className="min-h-[40px] bg-slate-700 text-white px-3.5 py-2 rounded-xl font-black text-[10px] uppercase tracking-widest hover:bg-slate-600 transition-all">Current Cycle</button>
                 </div>
             </div>
-            <div className="bg-slate-800/40 rounded-2xl overflow-hidden border border-slate-700 shadow-2xl overflow-x-auto">
-                <table className="w-full text-left min-w-[740px]">
-                    <thead className="bg-slate-800/80 border-b border-slate-700">
-                        <tr>
-                            <th className="p-4 text-[10px] text-slate-500 font-black uppercase tracking-widest">Time</th>
-                            <th className="p-4 text-[10px] text-slate-500 font-black uppercase tracking-widest">Player</th>
-                            <th className="p-4 text-[10px] text-slate-500 font-black uppercase tracking-widest">Game / Type &amp; Full Numbers</th>
-                            <th className="p-4 text-[10px] text-slate-500 font-black uppercase tracking-widest text-right">Stake / Comm</th>
-                            <th className="p-4 text-[10px] text-slate-500 font-black uppercase tracking-widest text-right">Prize / Status</th>
-                        </tr>
-                    </thead>
-                    <tbody className="divide-y divide-slate-800">
-                        {isLoadingArchive ? (
-                            <tr><td colSpan={5} className="p-10 text-center text-cyan-400 font-bold text-xs uppercase tracking-widest animate-pulse">Loading bets for {selectedDate}...</td></tr>
-                        ) : filteredBets.length === 0 ? (
-                            <tr><td colSpan={5} className="p-10 text-center text-slate-500 text-xs font-bold uppercase tracking-widest">{selectedDate ? `No bets recorded on ${selectedDate}` : 'No bets in current daily cycle yet'}</td></tr>
-                        ) : filteredBets.map(bet => {
-                            const player = users.find(u => u.id === bet.userId);
-                            const game = games.find(g => g.id === bet.gameId);
-                            const isRef = Boolean(bet.isRefunded || bet.settlementStatus === 'NO_RESULT_REFUNDED' || (!bet.settlementStatus && !selectedDate && game?.drawStatus === 'NO_RESULT_REFUNDED'));
-                            const payout = isRef ? 0 : (Number(bet.payout) || 0);
-                            const isPending = !isRef && !bet.settlementStatus && (!game?.winningNumber || game.winningNumber.endsWith('_'));
-                            return (
-                            <tr key={bet.id} className="hover:bg-slate-700/20">
-                                <td className="p-4 text-[10px] text-slate-400 whitespace-nowrap font-mono align-top">{new Date(bet.timestamp).toLocaleString()}</td>
-                                <td className="p-4 align-top">
-                                    <div className="text-xs font-bold text-white">{player?.name || 'Unknown'}</div>
-                                    <div className="text-[10px] text-sky-400 font-mono">{player ? `${player.commissionRate ?? 0}% comm` : bet.userId}</div>
-                                </td>
-                                <td className="p-4 align-top">
-                                    <div className="flex items-center gap-2">
-                                        <span className="text-xs font-bold text-sky-400 uppercase">{game?.name || 'Game'}</span>
-                                        <span className="text-[10px] font-black text-slate-300 uppercase tracking-tighter">[{bet.subGameType}]</span>
+
+            <div className="bg-slate-800/40 rounded-2xl overflow-hidden border border-slate-700 shadow-2xl">
+                {/* Mobile Cards */}
+                <div className="md:hidden divide-y divide-slate-800 font-mono text-xs tabular-nums">
+                    {isLoadingArchive ? (
+                        <div className="p-10 text-center text-cyan-400 font-bold text-xs uppercase tracking-widest animate-pulse">Loading bets for {dateRangeLabel}...</div>
+                    ) : filteredBets.length === 0 ? (
+                        <div className="p-10 text-center text-slate-500 text-xs font-bold uppercase tracking-widest">{isDateFiltered ? `No bets recorded for ${dateRangeLabel}` : 'No bets in current daily cycle yet'}</div>
+                    ) : filteredBets.map(bet => {
+                        const player = users.find(u => u.id === bet.userId);
+                        const game = games.find(g => g.id === bet.gameId);
+                        const isRef = Boolean(bet.isRefunded || bet.settlementStatus === 'NO_RESULT_REFUNDED' || (!bet.settlementStatus && !isDateFiltered && game?.drawStatus === 'NO_RESULT_REFUNDED'));
+                        const payout = isRef ? 0 : (Number(bet.payout) || 0);
+                        const isPending = !isRef && !bet.settlementStatus && (!game?.winningNumber || game.winningNumber.endsWith('_'));
+                        return (
+                            <div key={bet.id} className="p-3.5 space-y-2">
+                                <div className="flex items-start justify-between gap-2">
+                                    <div>
+                                        <p className="font-sans text-xs font-bold text-white">{player?.name || 'Unknown'}</p>
+                                        <p className="text-[10px] text-sky-400 font-bold uppercase">{game?.name || 'Game'} · {bet.subGameType}</p>
                                     </div>
-                                    <div className="text-[11px] text-slate-200 font-mono break-words whitespace-normal max-w-md leading-relaxed mt-1">
-                                        {Array.isArray(bet.numbers) ? bet.numbers.join(', ') : ''}
+                                    <span className="text-[10px] text-slate-400 text-right">{new Date(bet.timestamp).toLocaleString()}</span>
+                                </div>
+                                <p className="text-[11px] text-slate-200 break-words leading-relaxed bg-slate-950/60 border border-slate-800 rounded-lg p-2">
+                                    {Array.isArray(bet.numbers) ? bet.numbers.join(', ') : ''}
+                                </p>
+                                <div className="grid grid-cols-3 gap-2 text-[11px]">
+                                    <div>
+                                        <span className="block text-[9px] font-sans text-slate-500 uppercase">Stake</span>
+                                        <span className="text-white font-bold">PKR {bet.totalAmount.toLocaleString(undefined, { minimumFractionDigits: 2 })}</span>
                                     </div>
-                                </td>
-                                <td className="p-4 text-right font-mono align-top tabular-nums">
-                                    <div className="text-white text-xs font-bold">PKR {bet.totalAmount.toLocaleString(undefined, {minimumFractionDigits: 2})}</div>
-                                    {!isRef && Number(bet.userCommission) > 0 && (
-                                        <div className="text-[10px] text-sky-400">U.Comm +{Number(bet.userCommission).toFixed(2)}</div>
-                                    )}
-                                </td>
-                                <td className="p-4 text-right font-mono text-xs font-bold align-top tabular-nums">
-                                    {isRef ? (
-                                        <span className="text-sky-400">Refunded</span>
-                                    ) : payout > 0 ? (
-                                        <span className="text-emerald-400">WON +PKR {payout.toLocaleString()}</span>
-                                    ) : isPending ? (
-                                        <span className="text-amber-400">Live</span>
-                                    ) : (
-                                        <span className="text-slate-500">Closed</span>
-                                    )}
-                                </td>
+                                    <div className="text-center">
+                                        <span className="block text-[9px] font-sans text-slate-500 uppercase">U. Comm</span>
+                                        <span className="text-sky-400">{!isRef && Number(bet.userCommission) > 0 ? `+${Number(bet.userCommission).toFixed(2)}` : '-'}</span>
+                                    </div>
+                                    <div className="text-right font-bold">
+                                        <span className="block text-[9px] font-sans text-slate-500 uppercase">Result</span>
+                                        {isRef ? <span className="text-sky-400">Refunded</span> : payout > 0 ? <span className="text-emerald-400">WON +{payout.toLocaleString()}</span> : isPending ? <span className="text-amber-400">Live</span> : <span className="text-slate-500">Closed</span>}
+                                    </div>
+                                </div>
+                            </div>
+                        );
+                    })}
+                </div>
+
+                {/* Desktop Table */}
+                <div className="hidden md:block overflow-x-auto">
+                    <table className="w-full text-left min-w-[740px]">
+                        <thead className="bg-slate-800/80 border-b border-slate-700">
+                            <tr>
+                                <th className="p-4 text-[10px] text-slate-500 font-black uppercase tracking-widest">Time</th>
+                                <th className="p-4 text-[10px] text-slate-500 font-black uppercase tracking-widest">Player</th>
+                                <th className="p-4 text-[10px] text-slate-500 font-black uppercase tracking-widest">Game / Type &amp; Full Numbers</th>
+                                <th className="p-4 text-[10px] text-slate-500 font-black uppercase tracking-widest text-right">Stake / Comm</th>
+                                <th className="p-4 text-[10px] text-slate-500 font-black uppercase tracking-widest text-right">Prize / Status</th>
                             </tr>
-                            );
-                        })}
-                    </tbody>
-                </table>
+                        </thead>
+                        <tbody className="divide-y divide-slate-800">
+                            {isLoadingArchive ? (
+                                <tr><td colSpan={5} className="p-10 text-center text-cyan-400 font-bold text-xs uppercase tracking-widest animate-pulse">Loading bets for {dateRangeLabel}...</td></tr>
+                            ) : filteredBets.length === 0 ? (
+                                <tr><td colSpan={5} className="p-10 text-center text-slate-500 text-xs font-bold uppercase tracking-widest">{isDateFiltered ? `No bets recorded for ${dateRangeLabel}` : 'No bets in current daily cycle yet'}</td></tr>
+                            ) : filteredBets.map(bet => {
+                                const player = users.find(u => u.id === bet.userId);
+                                const game = games.find(g => g.id === bet.gameId);
+                                const isRef = Boolean(bet.isRefunded || bet.settlementStatus === 'NO_RESULT_REFUNDED' || (!bet.settlementStatus && !isDateFiltered && game?.drawStatus === 'NO_RESULT_REFUNDED'));
+                                const payout = isRef ? 0 : (Number(bet.payout) || 0);
+                                const isPending = !isRef && !bet.settlementStatus && (!game?.winningNumber || game.winningNumber.endsWith('_'));
+                                return (
+                                <tr key={bet.id} className="hover:bg-slate-700/20">
+                                    <td className="p-4 text-[10px] text-slate-400 whitespace-nowrap font-mono align-top">{new Date(bet.timestamp).toLocaleString()}</td>
+                                    <td className="p-4 align-top">
+                                        <div className="text-xs font-bold text-white">{player?.name || 'Unknown'}</div>
+                                        <div className="text-[10px] text-sky-400 font-mono">{player ? `${player.commissionRate ?? 0}% comm` : bet.userId}</div>
+                                    </td>
+                                    <td className="p-4 align-top">
+                                        <div className="flex items-center gap-2">
+                                            <span className="text-xs font-bold text-sky-400 uppercase">{game?.name || 'Game'}</span>
+                                            <span className="text-[10px] font-black text-slate-300 uppercase tracking-tighter">[{bet.subGameType}]</span>
+                                        </div>
+                                        <div className="text-[11px] text-slate-200 font-mono break-words whitespace-normal max-w-md leading-relaxed mt-1">
+                                            {Array.isArray(bet.numbers) ? bet.numbers.join(', ') : ''}
+                                        </div>
+                                    </td>
+                                    <td className="p-4 text-right font-mono align-top tabular-nums">
+                                        <div className="text-white text-xs font-bold">PKR {bet.totalAmount.toLocaleString(undefined, {minimumFractionDigits: 2})}</div>
+                                        {!isRef && Number(bet.userCommission) > 0 && (
+                                            <div className="text-[10px] text-sky-400">U.Comm +{Number(bet.userCommission).toFixed(2)}</div>
+                                        )}
+                                    </td>
+                                    <td className="p-4 text-right font-mono text-xs font-bold align-top tabular-nums">
+                                        {isRef ? (
+                                            <span className="text-sky-400">Refunded</span>
+                                        ) : payout > 0 ? (
+                                            <span className="text-emerald-400">WON +PKR {payout.toLocaleString()}</span>
+                                        ) : isPending ? (
+                                            <span className="text-amber-400">Live</span>
+                                        ) : (
+                                            <span className="text-slate-500">Closed</span>
+                                        )}
+                                    </td>
+                                </tr>
+                                );
+                            })}
+                        </tbody>
+                    </table>
+                </div>
             </div>
         </div>
     );
