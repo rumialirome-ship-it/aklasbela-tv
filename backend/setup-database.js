@@ -18,6 +18,8 @@ function main() {
     }
 
     const db = new Database(DB_PATH);
+    db.pragma('journal_mode = DELETE');
+    db.pragma('synchronous = FULL');
     console.error('Created new SQLite database at:', DB_PATH);
 
     const jsonData = JSON.parse(fs.readFileSync(JSON_DB_PATH, 'utf-8'));

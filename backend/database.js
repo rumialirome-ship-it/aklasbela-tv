@@ -1,4 +1,5 @@
 
+const fs = require('fs');
 const path = require('path');
 const crypto = require('crypto');
 const Database = require('better-sqlite3');
@@ -6,6 +7,14 @@ const { v4: uuidv4 } = require('uuid');
 
 const DB_PATH = path.join(__dirname, 'database.sqlite');
 let db;
+let isRepairing = false;
+let lastVerifiedCycleKey = null;
+
+const isCorruptError = (err) => {
+    const code = err?.code || '';
+    const msg = String(err?.message || '');
+    return code === 'SQLITE_CORRUPT' || code === 'SQLITE_NOTADB' || /malformed|corrupt|not a database/i.test(msg);
+};
 
 // --- ROBUST PKT MARKET TIMING ENGINE ---
 const PKT_OFFSET_MS = 5 * 60 * 60 * 1000;
@@ -163,11 +172,432 @@ function isGameEffectiveOpen(game) {
     return isGameOpen(game.drawTime);
 }
 
+const FULL_RECOVERY_DDL = `
+    CREATE TABLE IF NOT EXISTS admins (
+        id TEXT PRIMARY KEY,
+        name TEXT NOT NULL,
+        password TEXT NOT NULL,
+        wallet REAL NOT NULL,
+        secondWallet REAL NOT NULL DEFAULT 0,
+        commissionWallet REAL NOT NULL DEFAULT 0,
+        secretWallet REAL NOT NULL DEFAULT 0,
+        prizeRates TEXT NOT NULL,
+        avatarUrl TEXT
+    );
+    CREATE TABLE IF NOT EXISTS dealers (
+        id TEXT PRIMARY KEY,
+        name TEXT NOT NULL,
+        password TEXT NOT NULL,
+        area TEXT,
+        contact TEXT,
+        wallet REAL NOT NULL,
+        commissionRate REAL NOT NULL,
+        isRestricted INTEGER NOT NULL DEFAULT 0,
+        prizeRates TEXT NOT NULL,
+        avatarUrl TEXT
+    );
+    CREATE TABLE IF NOT EXISTS users (
+        id TEXT PRIMARY KEY,
+        name TEXT NOT NULL,
+        password TEXT NOT NULL,
+        dealerId TEXT NOT NULL,
+        area TEXT,
+        contact TEXT,
+        wallet REAL NOT NULL,
+        commissionRate REAL NOT NULL,
+        isRestricted INTEGER NOT NULL DEFAULT 0,
+        prizeRates TEXT NOT NULL,
+        betLimits TEXT,
+        avatarUrl TEXT
+    );
+    CREATE TABLE IF NOT EXISTS games (
+        id TEXT PRIMARY KEY,
+        name TEXT NOT NULL,
+        drawTime TEXT NOT NULL,
+        winningNumber TEXT,
+        payoutsApproved INTEGER DEFAULT 0,
+        isVisible INTEGER DEFAULT 1,
+        isManuallyClosed INTEGER NOT NULL DEFAULT 0,
+        drawStatus TEXT NOT NULL DEFAULT 'PENDING'
+    );
+    CREATE TABLE IF NOT EXISTS bets (
+        id TEXT PRIMARY KEY,
+        userId TEXT NOT NULL,
+        dealerId TEXT NOT NULL,
+        gameId TEXT NOT NULL,
+        subGameType TEXT NOT NULL,
+        numbers TEXT NOT NULL,
+        amountPerNumber REAL NOT NULL,
+        totalAmount REAL NOT NULL,
+        dealerCommission REAL NOT NULL DEFAULT 0,
+        userCommission REAL NOT NULL DEFAULT 0,
+        timestamp TEXT NOT NULL,
+        cycleKey TEXT
+    );
+    CREATE TABLE IF NOT EXISTS ledgers (
+        id TEXT PRIMARY KEY,
+        accountId TEXT NOT NULL,
+        accountType TEXT NOT NULL,
+        timestamp TEXT NOT NULL,
+        description TEXT NOT NULL,
+        debit REAL NOT NULL,
+        credit REAL NOT NULL,
+        balance REAL NOT NULL
+    );
+    CREATE TABLE IF NOT EXISTS number_limits (
+        id INTEGER PRIMARY KEY AUTOINCREMENT,
+        gameType TEXT NOT NULL,
+        numberValue TEXT NOT NULL,
+        limitAmount REAL NOT NULL,
+        UNIQUE(gameType, numberValue)
+    );
+    CREATE TABLE IF NOT EXISTS second_wallet_transactions (
+        id TEXT PRIMARY KEY,
+        adminId TEXT NOT NULL,
+        gameId TEXT,
+        gameName TEXT,
+        userId TEXT,
+        userName TEXT,
+        betId TEXT,
+        settlementId TEXT,
+        txType TEXT NOT NULL,
+        description TEXT NOT NULL,
+        grossAmount REAL NOT NULL DEFAULT 0,
+        debit REAL NOT NULL DEFAULT 0,
+        credit REAL NOT NULL DEFAULT 0,
+        balance REAL NOT NULL,
+        timestamp TEXT NOT NULL
+    );
+    CREATE TABLE IF NOT EXISTS commission_wallet_transactions (
+        id TEXT PRIMARY KEY,
+        adminId TEXT NOT NULL,
+        gameId TEXT,
+        gameName TEXT,
+        settlementId TEXT,
+        txType TEXT NOT NULL,
+        description TEXT NOT NULL,
+        grossAmount REAL NOT NULL DEFAULT 0,
+        debit REAL NOT NULL DEFAULT 0,
+        credit REAL NOT NULL DEFAULT 0,
+        balance REAL NOT NULL,
+        timestamp TEXT NOT NULL
+    );
+    CREATE TABLE IF NOT EXISTS game_settlements (
+        id TEXT PRIMARY KEY,
+        gameId TEXT NOT NULL,
+        gameName TEXT NOT NULL,
+        drawTime TEXT,
+        cycleKey TEXT NOT NULL,
+        winningNumber TEXT NOT NULL,
+        totalCollection REAL NOT NULL,
+        dealerCommission REAL NOT NULL DEFAULT 0,
+        netCollection REAL NOT NULL DEFAULT 0,
+        commissionRate REAL NOT NULL DEFAULT 0.10,
+        commissionAmount REAL NOT NULL,
+        winnerPoolAmount REAL NOT NULL,
+        totalPaidOut REAL NOT NULL,
+        unclaimedRetained REAL NOT NULL DEFAULT 0,
+        carryoverUsed REAL NOT NULL DEFAULT 0,
+        refundedAmount REAL NOT NULL DEFAULT 0,
+        winnersCount INTEGER NOT NULL DEFAULT 0,
+        status TEXT NOT NULL DEFAULT 'SETTLED',
+        verifiedBy TEXT,
+        settledAt TEXT NOT NULL,
+        UNIQUE(gameId, cycleKey)
+    );
+    CREATE TABLE IF NOT EXISTS payout_records (
+        id TEXT PRIMARY KEY,
+        settlementId TEXT NOT NULL,
+        gameId TEXT NOT NULL,
+        gameName TEXT NOT NULL,
+        cycleKey TEXT NOT NULL,
+        betId TEXT NOT NULL,
+        userId TEXT NOT NULL,
+        userName TEXT,
+        subGameType TEXT NOT NULL,
+        matchedNumbers TEXT NOT NULL,
+        winningStake REAL NOT NULL,
+        payoutAmount REAL NOT NULL,
+        winningNumber TEXT NOT NULL,
+        settledAt TEXT NOT NULL,
+        UNIQUE(betId, cycleKey)
+    );
+    CREATE TABLE IF NOT EXISTS draw_audits (
+        id TEXT PRIMARY KEY,
+        gameId TEXT NOT NULL,
+        gameName TEXT NOT NULL,
+        cycleKey TEXT NOT NULL,
+        drawStage TEXT NOT NULL DEFAULT 'FINAL',
+        winningNumber TEXT NOT NULL,
+        generationMode TEXT NOT NULL DEFAULT 'AUTO_CSPRNG',
+        drawSeed TEXT NOT NULL,
+        betsDigest TEXT NOT NULL,
+        proofHash TEXT NOT NULL,
+        participatingBetsCount INTEGER NOT NULL DEFAULT 0,
+        totalCollection REAL NOT NULL DEFAULT 0,
+        dealerCommission REAL NOT NULL DEFAULT 0,
+        netCollection REAL NOT NULL DEFAULT 0,
+        commissionAmount REAL NOT NULL DEFAULT 0,
+        winnerPoolAmount REAL NOT NULL DEFAULT 0,
+        totalPaidOut REAL NOT NULL DEFAULT 0,
+        unclaimedRetained REAL NOT NULL DEFAULT 0,
+        winnersCount INTEGER NOT NULL DEFAULT 0,
+        secondWalletBalance REAL DEFAULT 0,
+        availablePayoutPool REAL DEFAULT 0,
+        solventCandidatesCount INTEGER DEFAULT 0,
+        maxEligibleClients INTEGER DEFAULT 0,
+        eligibleCandidatesCount INTEGER DEFAULT 0,
+        totalCandidatesCount INTEGER DEFAULT 0,
+        candidateDigest TEXT,
+        selectedRequiredPayout REAL DEFAULT 0,
+        policyOutcome TEXT DEFAULT 'SETTLED',
+        settlementId TEXT,
+        generatedAt TEXT NOT NULL,
+        UNIQUE(gameId, cycleKey, drawStage)
+    );
+    CREATE TABLE IF NOT EXISTS system_meta (
+        key TEXT PRIMARY KEY,
+        value TEXT NOT NULL
+    );
+    CREATE TABLE IF NOT EXISTS user_change_requests (
+        id TEXT PRIMARY KEY,
+        requestType TEXT NOT NULL,
+        dealerId TEXT NOT NULL,
+        dealerName TEXT,
+        targetUserId TEXT NOT NULL,
+        payload TEXT NOT NULL,
+        previousData TEXT,
+        status TEXT NOT NULL DEFAULT 'PENDING',
+        adminNote TEXT,
+        reviewedBy TEXT,
+        createdAt TEXT NOT NULL,
+        reviewedAt TEXT
+    );
+`;
+
+const backupCorruptDatabaseFiles = () => {
+    try {
+        const backupDir = path.join(__dirname, '.corrupt_backups');
+        if (!fs.existsSync(backupDir)) fs.mkdirSync(backupDir, { recursive: true });
+        const stamp = new Date().toISOString().replace(/[:.]/g, '-');
+        for (const suffix of ['', '-wal', '-shm']) {
+            const src = DB_PATH + suffix;
+            if (fs.existsSync(src)) {
+                fs.copyFileSync(src, path.join(backupDir, `database.sqlite.${stamp}${suffix}`));
+            }
+        }
+        console.warn(`[DB] Backed up database files before recovery to ${backupDir}`);
+    } catch (e) {
+        console.error('[DB] Backup before recovery failed:', e.message);
+    }
+};
+
+const salvageDatabaseFile = () => {
+    const tablesToRecover = [
+        'admins', 'dealers', 'users', 'games', 'bets', 'ledgers', 'number_limits',
+        'second_wallet_transactions', 'commission_wallet_transactions',
+        'game_settlements', 'payout_records', 'draw_audits', 'system_meta', 'user_change_requests'
+    ];
+    const repairedPath = `${DB_PATH}.repaired.${process.pid}`;
+    const mainOnlyTemp = `${DB_PATH}.mainonly.${process.pid}`;
+
+    const tryRecoverFromSource = (sourcePath) => {
+        if (fs.existsSync(repairedPath)) fs.unlinkSync(repairedPath);
+        const srcDb = new Database(sourcePath, { readonly: true, fileMustExist: true });
+        const dstDb = new Database(repairedPath);
+        try {
+            dstDb.pragma('journal_mode = DELETE');
+            dstDb.pragma('synchronous = FULL');
+            dstDb.exec(FULL_RECOVERY_DDL);
+
+            const copyTable = (tbl) => {
+                let dstCols = [];
+                try {
+                    dstCols = dstDb.prepare(`PRAGMA table_info(${tbl})`).all().map(c => c.name);
+                } catch (e) { return 0; }
+                if (dstCols.length === 0) return 0;
+
+                let srcCols = [];
+                try {
+                    srcCols = srcDb.prepare(`PRAGMA table_info(${tbl})`).all().map(c => c.name);
+                } catch (e) { return 0; }
+                if (srcCols.length === 0) return 0;
+
+                const commonCols = dstCols.filter(c => srcCols.includes(c));
+                if (commonCols.length === 0) return 0;
+
+                const colList = commonCols.map(c => `"${c}"`).join(', ');
+                const placeholders = commonCols.map(() => '?').join(', ');
+                const insertStmt = dstDb.prepare(`INSERT OR IGNORE INTO "${tbl}" (${colList}) VALUES (${placeholders})`);
+
+                let rows = [];
+                try {
+                    rows = srcDb.prepare(`SELECT ${colList} FROM "${tbl}"`).all();
+                } catch (scanErr) {
+                    try {
+                        const rowids = srcDb.prepare(`SELECT rowid FROM "${tbl}" ORDER BY rowid ASC`).all();
+                        for (const r of rowids) {
+                            try {
+                                const row = srcDb.prepare(`SELECT ${colList} FROM "${tbl}" WHERE rowid = ?`).get(r.rowid);
+                                if (row) rows.push(row);
+                            } catch (rowErr) {}
+                        }
+                    } catch (rowidErr) {
+                        for (let rid = 1; rid <= 100000; rid++) {
+                            try {
+                                const row = srcDb.prepare(`SELECT ${colList} FROM "${tbl}" WHERE rowid = ?`).get(rid);
+                                if (row) rows.push(row);
+                            } catch (e) {}
+                        }
+                    }
+                }
+
+                let copied = 0;
+                dstDb.transaction(() => {
+                    for (const row of rows) {
+                        try {
+                            insertStmt.run(...commonCols.map(c => row[c]));
+                            copied++;
+                        } catch (e) {}
+                    }
+                })();
+                return copied;
+            };
+
+            let totalRecovered = 0;
+            for (const tbl of tablesToRecover) {
+                totalRecovered += copyTable(tbl);
+            }
+
+            const check = dstDb.pragma('integrity_check');
+            if (check?.[0]?.integrity_check !== 'ok') {
+                throw new Error('Recovered database failed integrity check');
+            }
+            console.warn(`[DB] Salvaged ${totalRecovered} records into clean database.`);
+            return true;
+        } finally {
+            try { srcDb.close(); } catch (e) {}
+            try { dstDb.close(); } catch (e) {}
+        }
+    };
+
+    try {
+        let recovered = false;
+        try {
+            recovered = tryRecoverFromSource(DB_PATH);
+        } catch (err) {
+            console.warn('[DB] Direct salvage failed, retrying from main file without WAL/SHM:', err.message);
+            if (fs.existsSync(DB_PATH)) {
+                fs.copyFileSync(DB_PATH, mainOnlyTemp);
+                recovered = tryRecoverFromSource(mainOnlyTemp);
+            }
+        }
+        if (recovered && fs.existsSync(repairedPath)) {
+            for (const suffix of ['-wal', '-shm']) {
+                if (fs.existsSync(DB_PATH + suffix)) fs.unlinkSync(DB_PATH + suffix);
+            }
+            fs.renameSync(repairedPath, DB_PATH);
+            return true;
+        }
+        return false;
+    } finally {
+        if (fs.existsSync(repairedPath)) { try { fs.unlinkSync(repairedPath); } catch (e) {} }
+        if (fs.existsSync(mainOnlyTemp)) { try { fs.unlinkSync(mainOnlyTemp); } catch (e) {} }
+    }
+};
+
+const close = () => {
+    if (!db) return;
+    try {
+        if (db.open) {
+            try { db.pragma('wal_checkpoint(TRUNCATE)'); } catch (e) {}
+            db.close();
+        }
+    } catch (e) {
+        console.error('[DB] Error closing database:', e.message);
+    } finally {
+        db = null;
+        lastVerifiedCycleKey = null;
+    }
+};
+
+const repairCorruptedDatabase = () => {
+    if (isRepairing) return false;
+    isRepairing = true;
+    try {
+        console.error('[DB] Database corruption detected. Starting non-destructive recovery...');
+        close();
+        backupCorruptDatabaseFiles();
+
+        try {
+            const tempDb = new Database(DB_PATH, { timeout: 5000 });
+            try {
+                try { tempDb.pragma('wal_checkpoint(TRUNCATE)'); } catch (e) {}
+                tempDb.pragma('journal_mode = DELETE');
+                tempDb.exec('REINDEX');
+                const check = tempDb.pragma('integrity_check');
+                if (check?.[0]?.integrity_check === 'ok') {
+                    console.warn('[DB] REINDEX repaired database integrity cleanly.');
+                    tempDb.close();
+                    return true;
+                }
+            } finally {
+                if (tempDb.open) tempDb.close();
+            }
+        } catch (reindexErr) {
+            console.warn('[DB] REINDEX did not suffice, running full table salvage:', reindexErr.message);
+        }
+
+        return salvageDatabaseFile();
+    } catch (e) {
+        console.error('[DB] Recovery failed:', e.message);
+        return false;
+    } finally {
+        isRepairing = false;
+    }
+};
+
 const connect = () => {
     try {
         db = new Database(DB_PATH, { timeout: 5000 });
-        db.pragma('journal_mode = WAL');
+
+        // Flush any uncheckpointed WAL pages into the main database file and switch to atomic single-file DELETE mode
+        try {
+            const mode = db.pragma('journal_mode', { simple: true });
+            if (String(mode).toLowerCase() === 'wal') {
+                db.pragma('wal_checkpoint(TRUNCATE)');
+            }
+            db.pragma('journal_mode = DELETE');
+            db.pragma('synchronous = FULL');
+        } catch (journalErr) {
+            if (isCorruptError(journalErr)) {
+                if (!repairCorruptedDatabase()) return false;
+                db = new Database(DB_PATH, { timeout: 5000 });
+                db.pragma('journal_mode = DELETE');
+                db.pragma('synchronous = FULL');
+            } else {
+                throw journalErr;
+            }
+        }
+
+        // Verify database B-tree/index health on startup; self-heal if malformed
+        let integrityOk = false;
+        try {
+            const qc = db.pragma('quick_check');
+            integrityOk = qc?.[0]?.quick_check === 'ok';
+        } catch (checkErr) {
+            integrityOk = false;
+        }
+        if (!integrityOk) {
+            if (!repairCorruptedDatabase()) return false;
+            db = new Database(DB_PATH, { timeout: 5000 });
+            db.pragma('journal_mode = DELETE');
+            db.pragma('synchronous = FULL');
+        }
+
         db.pragma('foreign_keys = ON');
+        db.pragma('temp_store = MEMORY');
+        db.pragma('cache_size = -16000');
 
         try { db.prepare("ALTER TABLE games ADD COLUMN isVisible INTEGER DEFAULT 1").run(); } catch (e) {}
         try { db.prepare("ALTER TABLE games ADD COLUMN isManuallyClosed INTEGER NOT NULL DEFAULT 0").run(); } catch (e) {}
@@ -592,6 +1022,11 @@ const getAllFromTable = (table, withLedger = false) => {
         });
     } catch (err) {
         console.error(`[DB] Fetch failed for ${table}:`, err.message);
+        if (isCorruptError(err) && !isRepairing) {
+            if (repairCorruptedDatabase() && connect()) {
+                return getAllFromTable(table, withLedger);
+            }
+        }
         return [];
     }
 };
@@ -3422,6 +3857,7 @@ function resetAllGames() {
             db.prepare("UPDATE games SET winningNumber = NULL, payoutsApproved = 0, isManuallyClosed = 0, drawStatus = 'PENDING'").run();
             db.prepare('DELETE FROM bets WHERE cycleKey = ?').run(activeCycleKey);
         });
+        lastVerifiedCycleKey = activeCycleKey;
         console.log('[DB] Market reset for new daily window.');
     } catch (e) {
         console.error('[DB] Automatic reset failed:', e);
@@ -3431,6 +3867,7 @@ function resetAllGames() {
 function ensureCurrentMarketCycle() {
     if (!db || !isSchemaValid()) return false;
     const activeCycleKey = getActiveCycleWindow().activeCycleKey;
+    if (lastVerifiedCycleKey === activeCycleKey) return false;
     const row = db.prepare("SELECT value FROM system_meta WHERE key = 'current_cycle_key'").get();
 
     if (!row) {
@@ -3445,6 +3882,7 @@ function ensureCurrentMarketCycle() {
             }
             db.prepare("INSERT OR REPLACE INTO system_meta (key, value) VALUES ('current_cycle_key', ?)").run(activeCycleKey);
         });
+        lastVerifiedCycleKey = activeCycleKey;
         return false;
     }
 
@@ -3454,14 +3892,17 @@ function ensureCurrentMarketCycle() {
             db.prepare("UPDATE bets SET cycleKey = ? WHERE cycleKey IS NULL").run(row.value);
             db.prepare("INSERT OR REPLACE INTO system_meta (key, value) VALUES ('current_cycle_key', ?)").run(activeCycleKey);
         });
+        lastVerifiedCycleKey = activeCycleKey;
         console.log(`[DB] Scheduled Market Reset (${row.value} -> ${activeCycleKey}) complete. Historical bets & ledgers archived by date.`);
         return true;
     }
+    lastVerifiedCycleKey = activeCycleKey;
     return false;
 }
 
 module.exports = {
     connect,
+    close,
     isSchemaValid,
     getActiveCycleWindow,
     findAccountById,

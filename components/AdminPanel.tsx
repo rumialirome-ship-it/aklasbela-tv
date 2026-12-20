@@ -28,6 +28,13 @@ const formatTime12h = (time24: string) => {
     return `${String(hours12).padStart(2, '0')}:${String(minutes).padStart(2, '0')} ${ampm}`;
 };
 
+// Cycle-aware market sequence (4:00 PM PKT cycle start -> post-midnight draws end at LS3)
+const getCycleDrawOrder = (drawTime: string | undefined): number => {
+    if (!drawTime || !/^([01]\d|2[0-3]):[0-5]\d$/.test(drawTime.trim())) return Number.MAX_SAFE_INTEGER;
+    const [h, m] = drawTime.trim().split(':').map(Number);
+    return ((h < 16 ? h + 24 : h) * 60) + m;
+};
+
 // --- SUB-COMPONENTS ---
 
 const StatCard: React.FC<{ title: string; value: string | number; color: string; icon: React.ReactNode }> = ({ title, value, color, icon }) => (
@@ -235,7 +242,11 @@ const AdminPanel: React.FC<any> = ({
         return qs ? `/api/admin/number-summary?${qs}` : '/api/admin/number-summary';
     }, []);
 
+    const isRefreshingAnalyticsRef = useRef(false);
+
     const refreshAnalyticalData = useCallback(async (alsoRefreshCore = false) => {
+        if (isRefreshingAnalyticsRef.current && !alsoRefreshCore) return;
+        isRefreshingAnalyticsRef.current = true;
         try {
             const sumUrl = hasDateRange(summaryDateRef.current) ? `/api/admin/summary?${buildDateRangeQuery(summaryDateRef.current)}` : '/api/admin/summary';
             const stakeUrl = buildStakeSummaryUrl(stakeDateRef.current, stakeGameIdRef.current);
@@ -254,13 +265,24 @@ const AdminPanel: React.FC<any> = ({
             }
             if (swRes.ok) setSecondWalletReport(await swRes.json());
             if (alsoRefreshCore && onRefreshData) await onRefreshData();
-        } catch (e) {}
+        } catch (e) {} finally {
+            isRefreshingAnalyticsRef.current = false;
+        }
     }, [fetchWithAuth, buildStakeSummaryUrl, onRefreshData]);
 
     useEffect(() => {
         refreshAnalyticalData(false);
-        const interval = setInterval(() => refreshAnalyticalData(false), 8000);
-        return () => clearInterval(interval);
+        const interval = setInterval(() => {
+            if (document.visibilityState === 'visible') refreshAnalyticalData(false);
+        }, 15000);
+        const handleVisible = () => {
+            if (document.visibilityState === 'visible') refreshAnalyticalData(false);
+        };
+        document.addEventListener('visibilitychange', handleVisible);
+        return () => {
+            clearInterval(interval);
+            document.removeEventListener('visibilitychange', handleVisible);
+        };
     }, [refreshAnalyticalData]);
 
     useEffect(() => {
@@ -907,7 +929,7 @@ const AdminPanel: React.FC<any> = ({
 
     const sortedGames = useMemo(() => {
         return sortItems((games || []) as Game[], gameSort, {
-            drawTime: (g) => g.drawTime || '',
+            drawTime: (g) => getCycleDrawOrder(g.drawTime),
             name: (g) => g.name || '',
             netPool: (g) => g.netPool ?? Math.max(0, (g.totalPool || 0) - (g.dealerCommissionPool || 0)),
             status: (g) => (g.drawStatus === 'NO_RESULT_REFUNDED' ? 4 : g.payoutsApproved ? 3 : g.isMarketOpen ? 1 : 2),
@@ -1726,7 +1748,7 @@ const AdminPanel: React.FC<any> = ({
                                                     (secondWalletReport?.activeGameCollections || []).filter(r => reportGameFilter === 'ALL' || r.gameName === reportGameFilter),
                                                     activeCollectionSort,
                                                     {
-                                                        drawTime: (r) => r.drawTime || '',
+                                                        drawTime: (r) => getCycleDrawOrder(r.drawTime),
                                                         name: (r) => r.gameName || '',
                                                         bets: (r) => Number(r.betsCount) || 0,
                                                         gross: (r) => Number(r.totalCollection) || 0,
@@ -2553,7 +2575,7 @@ const AdminPanel: React.FC<any> = ({
                         };
                     });
                 const monitorMarkets = sortItems(monitorMarketsRaw, monitorMarketSort, {
-                    drawTime: (m) => m.game.drawTime || '',
+                    drawTime: (m) => getCycleDrawOrder(m.game.drawTime),
                     name: (m) => m.game.name || '',
                     collection: (m) => m.collection,
                     payouts: (m) => m.payouts,

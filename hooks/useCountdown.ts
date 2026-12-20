@@ -50,22 +50,25 @@ export const useCountdown = (drawTime: string) => {
             const openMs = openTime.getTime();
             const closeMs = closeTime.getTime();
 
+            let next: { status: 'LOADING' | 'SOON' | 'OPEN' | 'CLOSED'; text: string };
             if (closeMs === 0) {
-                setDisplay({ status: 'CLOSED', text: 'MARKET CLOSED' });
+                next = { status: 'CLOSED', text: 'MARKET CLOSED' };
             } else if (nowMs < openMs) {
-                setDisplay({ status: 'SOON', text: `Starts @ ${formatTime12h(openTime)}` });
+                next = { status: 'SOON', text: `Starts @ ${formatTime12h(openTime)}` };
             } else if (nowMs >= openMs && nowMs < closeMs) {
                 const distance = closeMs - nowMs;
                 const hours = Math.floor(distance / (1000 * 60 * 60));
                 const minutes = Math.floor((distance % (1000 * 60 * 60)) / (1000 * 60));
                 const seconds = Math.floor((distance % (1000 * 60)) / 1000);
-                setDisplay({
+                next = {
                     status: 'OPEN',
                     text: `${String(hours).padStart(2, '0')}:${String(minutes).padStart(2, '0')}:${String(seconds).padStart(2, '0')}`
-                });
+                };
             } else {
-                setDisplay({ status: 'CLOSED', text: 'MARKET CLOSED' });
+                next = { status: 'CLOSED', text: 'MARKET CLOSED' };
             }
+
+            setDisplay(prev => (prev.status === next.status && prev.text === next.text ? prev : next));
         };
 
         update();

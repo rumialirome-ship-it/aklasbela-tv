@@ -720,8 +720,23 @@ app.get('*', (req, res) => {
 });
 
 const PORT = process.env.PORT || 3005;
-app.listen(PORT, () => {
+const server = app.listen(PORT, () => {
     console.log(`[SERVER] Aklasbela Nexus active on port ${PORT}`);
     if (systemWarning) console.warn(`[SERVER] ${systemWarning}`);
     if (systemError) console.error(`[SERVER] CRITICAL: ${systemError}`);
 });
+
+const gracefulShutdown = (signal) => {
+    console.log(`[SERVER] Received ${signal}, shutting down cleanly...`);
+    server.close(() => {
+        database.close();
+        process.exit(0);
+    });
+    setTimeout(() => {
+        database.close();
+        process.exit(0);
+    }, 1500).unref();
+};
+
+process.on('SIGINT', () => gracefulShutdown('SIGINT'));
+process.on('SIGTERM', () => gracefulShutdown('SIGTERM'));

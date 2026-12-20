@@ -48,12 +48,22 @@ frontendProcess.on('error', (err) => {
 });
 
 // Handle graceful shutdown
-const shutdown = () => {
+let shuttingDown = false;
+const shutdown = (signal = 'SIGTERM') => {
+    if (shuttingDown) return;
+    shuttingDown = true;
     console.log('[DEV] Stopping services...');
-    backendProcess.kill();
-    frontendProcess.kill();
-    process.exit();
+    try { backendProcess.kill(signal); } catch (e) {}
+    try { frontendProcess.kill(signal); } catch (e) {}
+    let finished = false;
+    const done = () => {
+        if (finished) return;
+        finished = true;
+        process.exit(0);
+    };
+    backendProcess.once('exit', done);
+    setTimeout(done, 2000).unref();
 };
 
-process.on('SIGINT', shutdown);
-process.on('SIGTERM', shutdown);
+process.on('SIGINT', () => shutdown('SIGINT'));
+process.on('SIGTERM', () => shutdown('SIGTERM'));

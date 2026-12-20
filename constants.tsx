@@ -31,32 +31,24 @@ const getDeterministicPalette = (name: string) => {
     return PALETTES[index];
 };
 
+const DYNAMIC_LOGO_CACHE = new Map<string, string>();
+
 /**
- * Generates a dynamic Base64 SVG logo based on a game name.
+ * Generates a dynamic Base64 SVG logo based on a game name (cached per name).
  */
 export const getDynamicLogo = (name: string) => {
-    const text = getInitials(name);
-    const { start, end, glow } = getDeterministicPalette(name);
+    const key = String(name || '');
+    const cached = DYNAMIC_LOGO_CACHE.get(key);
+    if (cached) return cached;
+
+    const text = getInitials(key);
+    const { start, end, glow } = getDeterministicPalette(key);
     const fontSize = text.length > 2 ? 30 : 40;
 
-    const svg = `
-        <svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 100 100">
-            <defs>
-                <radialGradient id="grad-${text}" cx="50%" cy="50%" r="50%" fx="50%" fy="50%">
-                    <stop offset="0%" style="stop-color:${start};stop-opacity:1" />
-                    <stop offset="100%" style="stop-color:${end};stop-opacity:1" />
-                </radialGradient>
-                <filter id="glow-${text}" x="-20%" y="-20%" width="140%" height="140%">
-                    <feGaussianBlur stdDeviation="3" result="blur" />
-                    <feComposite in="SourceGraphic" in2="blur" operator="over" />
-                </filter>
-            </defs>
-            <circle cx="50" cy="50" r="46" fill="url(#grad-${text})" stroke="${glow}" stroke-width="3" filter="url(#glow-${text})" />
-            <circle cx="50" cy="50" r="40" fill="none" stroke="rgba(255,255,255,0.2)" stroke-width="1" />
-            <text x="50" y="58" font-family="Russo One, sans-serif" font-size="${fontSize}" fill="white" text-anchor="middle" font-weight="900" style="text-shadow: 0px 2px 4px rgba(0,0,0,0.5)">${text}</text>
-        </svg>
-    `;
-    return `data:image/svg+xml;base64,${btoa(svg)}`;
+    const svg = `<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 100 100"><defs><radialGradient id="g" cx="50%" cy="50%" r="50%"><stop offset="0%" stop-color="${start}"/><stop offset="100%" stop-color="${end}"/></radialGradient></defs><circle cx="50" cy="50" r="47" fill="none" stroke="${glow}" stroke-opacity="0.35" stroke-width="3"/><circle cx="50" cy="50" r="44" fill="url(#g)" stroke="${glow}" stroke-width="2.5"/><circle cx="50" cy="50" r="39" fill="none" stroke="rgba(255,255,255,0.22)" stroke-width="1"/><text x="50" y="58" font-family="Russo One, sans-serif" font-size="${fontSize}" fill="white" text-anchor="middle" font-weight="900">${text}</text></svg>`;
+    const dataUri = `data:image/svg+xml;base64,${btoa(svg)}`;
+    DYNAMIC_LOGO_CACHE.set(key, dataUri);
+    return dataUri;
 };
 
 // Kept for backward compatibility if needed, but components should use getDynamicLogo

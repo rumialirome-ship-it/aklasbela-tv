@@ -73,7 +73,7 @@ export const AuthProvider: React.FC<{ children: React.ReactNode }> = ({ children
     }, [token, logout]);
     
     useEffect(() => {
-        let poll: ReturnType<typeof setInterval>;
+        let cancelled = false;
         
         const verify = async () => {
             const currentToken = localStorage.getItem('authToken');
@@ -86,47 +86,28 @@ export const AuthProvider: React.FC<{ children: React.ReactNode }> = ({ children
                 const response = await fetch('/api/auth/verify', { 
                     headers: { 'Authorization': `Bearer ${currentToken}` } 
                 });
+                if (cancelled) return;
                 
                 if (response.ok) {
                     const data = await response.json();
+                    if (cancelled) return;
                     setAccount(parseAccountDates(data.account));
                     setRole(data.role);
                     setVerifyData(data);
                     setLoading(false);
-
-                    // Only poll if not an admin to reduce server load
-                    if (data.role !== Role.Admin) {
-                        poll = setInterval(async () => {
-                            try {
-                                const r = await fetch('/api/auth/verify', { 
-                                    headers: { 'Authorization': `Bearer ${currentToken}` }
-                                });
-                                if (r.ok) { 
-                                    const d = await r.json(); 
-                                    setAccount(parseAccountDates(d.account)); 
-                                } else if (r.status === 401 || r.status === 403) {
-                                    logout();
-                                }
-                            } catch (e) {
-                                // Ignore network errors during polling to prevent random logouts
-                            }
-                        }, 5000);
-                    }
                 } else if (response.status === 401 || response.status === 403) {
                     logout();
                     setLoading(false);
                 } else {
-                    // Server error (500, 503, etc) - Keep session but stop loading
                     setLoading(false);
                 }
             } catch (e) { 
-                // Network error - Keep session but stop loading
-                setLoading(false); 
+                if (!cancelled) setLoading(false); 
             }
         };
 
         verify();
-        return () => poll && clearInterval(poll);
+        return () => { cancelled = true; };
     }, [token, logout]);
 
     const login = async (id: string, pass: string) => {
