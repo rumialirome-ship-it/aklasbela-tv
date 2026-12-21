@@ -346,9 +346,7 @@ const BettingGameView: React.FC<{
 
     useEffect(() => {
         if (!game) return;
-        if (game.name === 'AK') {
-            setSubGameType(SubGameType.OneDigitOpen);
-        } else if (game.name === 'AKC') {
+        if (game.name === 'AKC') {
             setSubGameType(SubGameType.OneDigitClose);
         } else {
             setSubGameType(SubGameType.TwoDigit);

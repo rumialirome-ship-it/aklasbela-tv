@@ -1075,7 +1075,11 @@ const addLedgerEntry = (accountId, accountType, description, debit, credit) => {
     const debitAmt = Math.round((Number(debit) || 0) * 100) / 100;
     const creditAmt = Math.round((Number(credit) || 0) * 100) / 100;
     if (debitAmt > 0 && accountType !== 'ADMIN' && lastBalance < debitAmt) {
-        throw { status: 400, message: `Insufficient funds available.` };
+        const label = accountType === 'DEALER' ? 'dealer' : accountType === 'USER' ? 'user' : accountType.toLowerCase();
+        throw {
+            status: 400,
+            message: `Insufficient ${label} balance: PKR ${debitAmt.toLocaleString(undefined, { minimumFractionDigits: 2, maximumFractionDigits: 2 })} requested, but only PKR ${lastBalance.toLocaleString(undefined, { minimumFractionDigits: 2, maximumFractionDigits: 2 })} is available.`
+        };
     }
     const newBalance = Math.round((lastBalance - debitAmt + creditAmt) * 100) / 100;
     db.prepare('INSERT INTO ledgers (id, accountId, accountType, timestamp, description, debit, credit, balance) VALUES (?, ?, ?, ?, ?, ?, ?, ?)').run(
@@ -3355,6 +3359,7 @@ const submitCreateUserRequest = (u, dId, dep = 0) => {
 
     const dealer = findAccountById(dId, 'dealers', { includeLedger: false });
     if (!dealer) throw { status: 404, message: 'Dealer account not found.' };
+    if (dealer.isRestricted) throw { status: 403, message: 'Dealer account is currently restricted by Admin.' };
 
     const depositAmount = Math.round(sanitizeNumber(dep, 0) * 100) / 100;
     if (!Number.isFinite(depositAmount) || depositAmount < 0) throw { status: 400, message: 'Invalid funding value.' };
@@ -3395,6 +3400,9 @@ const submitCreateUserRequest = (u, dId, dep = 0) => {
 };
 
 const submitUpdateUserRequest = (u, uId, dId) => {
+    const dealerAccount = findAccountById(dId, 'dealers', { includeLedger: false });
+    if (!dealerAccount) throw { status: 404, message: 'Dealer account not found.' };
+    if (dealerAccount.isRestricted) throw { status: 403, message: 'Dealer account is currently restricted by Admin.' };
     const existing = findUserByDealer(uId, dId);
     if (!existing) throw { status: 404, message: 'Member account not found.' };
 
@@ -3604,6 +3612,7 @@ const placeBulkBets = (uId, gId, groups, placedBy = 'USER') => {
         if (!user || user.isRestricted) throw { status: 403, message: 'Member node access restricted.' };
         const dealer = findAccountById(user.dealerId, 'dealers');
         if (!dealer) throw { status: 400, message: 'Assigned dealer account unavailable.' };
+        if (dealer.isRestricted) throw { status: 403, message: 'Dealer account is currently restricted by Admin.' };
         const rawGame = db.prepare('SELECT * FROM games WHERE id = ?').get(gId);
         if (!rawGame || rawGame.isVisible === 0) throw { status: 404, message: 'Market node unavailable.' };
 

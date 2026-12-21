@@ -5,6 +5,7 @@ import { Icons } from '../constants';
 import { useCountdown } from '../hooks/useCountdown';
 import { useAuth } from '../hooks/useAuth';
 import { SortControl } from './SortControl';
+import { Pagination } from './Pagination';
 import { sortItems, SortState } from '../utils/sort';
 
 import { DateRangePicker } from './DateRangePicker';
@@ -74,7 +75,7 @@ const Toast: React.FC<{ message: string; type: 'success' | 'error'; onClose: () 
     }, [onClose]);
 
     return (
-        <div className={`fixed top-4 right-4 z-[100] p-4 rounded-lg shadow-2xl border flex items-center gap-3 animate-slide-in max-w-[90vw] sm:max-w-md ${
+        <div className={`fixed top-4 right-4 z-[200] p-4 rounded-lg shadow-2xl border flex items-center gap-3 animate-slide-in max-w-[90vw] sm:max-w-md ${
             type === 'success' ? 'bg-emerald-900 border-emerald-500 text-emerald-50' : 'bg-red-900 border-red-500 text-red-50'
         }`}>
             <span className="text-xl shrink-0">{type === 'success' ? '✅' : '⚠️'}</span>
@@ -149,7 +150,23 @@ const LedgerTable: React.FC<{
     }, [rawEntries]);
 
     const displayedEntries = useMemo(() => {
-        return sortItems(rawEntries, sort, {
+        const chronological = [...rawEntries]
+            .map((entry, idx) => ({ entry, idx }))
+            .sort((a, b) => {
+                const ta = a.entry.timestamp ? new Date(a.entry.timestamp).getTime() : 0;
+                const tb = b.entry.timestamp ? new Date(b.entry.timestamp).getTime() : 0;
+                return ta !== tb ? ta - tb : a.idx - b.idx;
+            })
+            .map((item, seq) => ({ ...item.entry, _seq: seq }));
+        if (sort.key === 'date') {
+            return [...chronological].sort((a, b) => {
+                const ta = a.timestamp ? new Date(a.timestamp).getTime() : 0;
+                const tb = b.timestamp ? new Date(b.timestamp).getTime() : 0;
+                const diff = ta !== tb ? ta - tb : a._seq - b._seq;
+                return sort.direction === 'asc' ? diff : -diff;
+            });
+        }
+        return sortItems(chronological, sort, {
             date: (e) => e.timestamp ? new Date(e.timestamp).getTime() : 0,
             description: (e) => e.description || '',
             debit: (e) => Number(e.debit) || 0,
@@ -598,6 +615,7 @@ const DealerPanel: React.FC<DealerPanelProps> = ({
   const [viewingUserLedgerFor, setViewingUserLedgerFor] = useState<User | null>(null);
   const [searchQuery, setSearchQuery] = useState('');
   const [userSort, setUserSort] = useState<SortState<DealerUserSortKey>>({ key: 'name', direction: 'asc' });
+  const [usersPage, setUsersPage] = useState(1);
   const [requestFilter, setRequestFilter] = useState<'ALL' | 'PENDING' | 'APPROVED' | 'REJECTED' | 'CANCELLED'>('ALL');
   const [requestSort, setRequestSort] = useState<SortState<DealerRequestSortKey>>({ key: 'date', direction: 'desc' });
   const [cancellingReqId, setCancellingReqId] = useState<string | null>(null);
@@ -643,6 +661,18 @@ const DealerPanel: React.FC<DealerPanelProps> = ({
             won: (u) => userStatsById.get(String(u.id || '').toLowerCase())?.won || 0,
         });
   }, [safeUsers, searchQuery, userSort, userStatsById]);
+
+  const USERS_PAGE_SIZE = 10;
+  useEffect(() => {
+      setUsersPage(1);
+  }, [searchQuery, userSort]);
+
+  const totalUserPages = Math.max(1, Math.ceil(dealerUsers.length / USERS_PAGE_SIZE));
+  const safeUsersPage = Math.min(usersPage, totalUserPages);
+  const paginatedDealerUsers = useMemo(() => {
+      const start = (safeUsersPage - 1) * USERS_PAGE_SIZE;
+      return dealerUsers.slice(start, start + USERS_PAGE_SIZE);
+  }, [dealerUsers, safeUsersPage]);
 
   const pendingRequestUserIds = useMemo(() => {
       const set = new Set<string>();
@@ -691,6 +721,11 @@ const DealerPanel: React.FC<DealerPanelProps> = ({
   return (
     <div className="p-3 sm:p-6 lg:p-8 max-w-7xl mx-auto min-h-[85vh]">
       {toast && <Toast message={toast.msg} type={toast.type} onClose={() => setToast(null)} />}
+      {safeDealer.isRestricted && (
+          <div className="mb-5 bg-red-950/70 border border-red-500/40 rounded-2xl p-4 text-xs font-bold text-red-200 flex items-center justify-between gap-3">
+              <span>Account Restricted: Admin has temporarily disabled your dealer operations (deposits, withdrawals, user requests, and betting).</span>
+          </div>
+      )}
       
       {/* Responsive Dealer Identity & Navigation Header */}
       <div className="bg-slate-900/70 border border-slate-700/80 rounded-2xl p-3.5 sm:p-5 mb-5 sm:mb-7 space-y-4">
@@ -807,7 +842,7 @@ const DealerPanel: React.FC<DealerPanelProps> = ({
                     <div className="p-10 text-center text-slate-500 font-bold animate-pulse text-xs uppercase tracking-widest">Synchronizing Encrypted Data...</div>
                 ) : dealerUsers.length === 0 ? (
                     <div className="p-10 text-center text-slate-500 font-bold text-xs uppercase tracking-widest">No users found in your network.</div>
-                ) : dealerUsers.map(user => {
+                ) : paginatedDealerUsers.map(user => {
                     const uStats = userStatsById.get(String(user.id || '').toLowerCase()) || { played: 0, userComm: 0, dealerComm: 0, won: 0, betsCount: 0 };
                     const hasPendingEdit = pendingRequestUserIds.has(String(user.id || '').toLowerCase());
                     return (
@@ -900,7 +935,7 @@ const DealerPanel: React.FC<DealerPanelProps> = ({
                             <tr><td colSpan={6} className="p-12 text-center text-slate-500 font-bold animate-pulse text-xs uppercase tracking-widest">Synchronizing Encrypted Data...</td></tr>
                         ) : dealerUsers.length === 0 ? (
                             <tr><td colSpan={6} className="p-12 text-center text-slate-500 font-bold text-xs uppercase tracking-widest">No users found in your network.</td></tr>
-                        ) : dealerUsers.map(user => {
+                        ) : paginatedDealerUsers.map(user => {
                             const uStats = userStatsById.get(String(user.id || '').toLowerCase()) || { played: 0, userComm: 0, dealerComm: 0, won: 0, betsCount: 0 };
                             const hasPendingEdit = pendingRequestUserIds.has(String(user.id || '').toLowerCase());
                             return (
@@ -963,6 +998,14 @@ const DealerPanel: React.FC<DealerPanelProps> = ({
                     </tbody>
                 </table>
             </div>
+            <Pagination
+                currentPage={safeUsersPage}
+                totalItems={dealerUsers.length}
+                pageSize={USERS_PAGE_SIZE}
+                onPageChange={setUsersPage}
+                variant="dealer"
+                itemLabel="users"
+            />
           </div>
 
           <div className="flex flex-wrap justify-end gap-3">
@@ -1106,11 +1149,11 @@ const DealerPanel: React.FC<DealerPanelProps> = ({
       </Modal>
 
       <Modal isOpen={isTopUpModalOpen} onClose={() => setIsTopUpModalOpen(false)} title="Fund User Account" themeColor="emerald">
-          <UserTransactionForm type="Top-Up" users={dealerUsers} onTransaction={async (userId, amount) => { await topUpUserWallet(userId, amount); showToast("✅ Funding completed!", "success"); setIsTopUpModalOpen(false); }} onCancel={() => setIsTopUpModalOpen(false)} showToast={showToast} />
+          <UserTransactionForm type="Top-Up" dealerWallet={Number(safeDealer.wallet) || 0} users={dealerUsers} onTransaction={async (userId, amount) => { await topUpUserWallet(userId, amount); showToast("Funding completed!", "success"); setIsTopUpModalOpen(false); }} onCancel={() => setIsTopUpModalOpen(false)} showToast={showToast} />
       </Modal>
 
       <Modal isOpen={isWithdrawalModalOpen} onClose={() => setIsWithdrawalModalOpen(false)} title="Cash Out User Funds" themeColor="amber">
-          <UserTransactionForm type="Withdrawal" users={dealerUsers} onTransaction={async (userId, amount) => { await withdrawFromUserWallet(userId, amount); showToast("✅ Payout completed!", "success"); setIsWithdrawalModalOpen(false); }} onCancel={() => setIsWithdrawalModalOpen(false)} showToast={showToast} />
+          <UserTransactionForm type="Withdrawal" dealerWallet={Number(safeDealer.wallet) || 0} users={dealerUsers} onTransaction={async (userId, amount) => { await withdrawFromUserWallet(userId, amount); showToast("Payout completed!", "success"); setIsWithdrawalModalOpen(false); }} onCancel={() => setIsWithdrawalModalOpen(false)} showToast={showToast} />
       </Modal>
 
       {viewingUserLedgerFor && (
@@ -1279,34 +1322,154 @@ const BettingTerminalView: React.FC<{ users: User[]; games: Game[]; placeBetAsDe
     );
 };
 
-const UserTransactionForm: React.FC<{ users: User[]; onTransaction: (userId: string, amount: number) => Promise<void>; onCancel: () => void; type: 'Top-Up' | 'Withdrawal'; showToast: (msg: string, type: 'success' | 'error') => void }> = ({ users, onTransaction, onCancel, type, showToast }) => {
+const UserTransactionForm: React.FC<{
+    users: User[];
+    dealerWallet: number;
+    onTransaction: (userId: string, amount: number) => Promise<void>;
+    onCancel: () => void;
+    type: 'Top-Up' | 'Withdrawal';
+    showToast: (msg: string, type: 'success' | 'error') => void;
+}> = ({ users, dealerWallet, onTransaction, onCancel, type, showToast }) => {
     const [selectedUserId, setSelectedUserId] = useState('');
     const [amount, setAmount] = useState<number | ''>('');
     const [isSubmitting, setIsSubmitting] = useState(false);
+    const [submitError, setSubmitError] = useState<string | null>(null);
     const isTopUp = type === 'Top-Up';
-    const inputClass = `w-full bg-slate-800 p-3 rounded-xl border border-slate-700 focus:ring-2 ${isTopUp ? 'focus:ring-emerald-500' : 'focus:ring-amber-500'} text-white text-sm font-bold`;
-    const btnClass = `flex-1 font-black py-2.5 rounded-lg text-white text-sm shadow-lg ${isTopUp ? 'bg-emerald-600 hover:bg-emerald-500' : 'bg-amber-600 hover:bg-amber-500'} disabled:opacity-50 transition-all uppercase tracking-widest`;
+
+    const selectedUser = useMemo(
+        () => (Array.isArray(users) ? users.find(u => u.id === selectedUserId) : undefined),
+        [users, selectedUserId]
+    );
+
+    const parsedAmt = amount === '' ? 0 : Number(amount);
+    const hasPositiveAmount = Number.isFinite(parsedAmt) && parsedAmt > 0;
+    const safeDealerBal = Math.max(0, Number(dealerWallet) || 0);
+    const safeUserBal = selectedUser ? Math.max(0, Number(selectedUser.wallet) || 0) : 0;
+
+    const validationFeedback = useMemo(() => {
+        if (isTopUp) {
+            if (safeDealerBal <= 0) {
+                return {
+                    tone: 'error' as const,
+                    blocksSubmit: true,
+                    message: `Insufficient dealer balance: your available wallet is PKR 0.00. Contact Admin to fund your account first.`,
+                };
+            }
+            if (hasPositiveAmount && parsedAmt > safeDealerBal) {
+                return {
+                    tone: 'error' as const,
+                    blocksSubmit: true,
+                    message: `Insufficient dealer balance: PKR ${parsedAmt.toLocaleString(undefined, { minimumFractionDigits: 2 })} exceeds your available PKR ${safeDealerBal.toLocaleString(undefined, { minimumFractionDigits: 2 })}.`,
+                };
+            }
+            if (hasPositiveAmount) {
+                const remaining = Math.round((safeDealerBal - parsedAmt) * 100) / 100;
+                return {
+                    tone: 'ok' as const,
+                    blocksSubmit: false,
+                    message: `Balance available — Dealer wallet after transfer: PKR ${remaining.toLocaleString(undefined, { minimumFractionDigits: 2 })}.`,
+                };
+            }
+            return {
+                tone: 'info' as const,
+                blocksSubmit: false,
+                message: `Your available dealer balance: PKR ${safeDealerBal.toLocaleString(undefined, { minimumFractionDigits: 2 })}.`,
+            };
+        }
+
+        if (!selectedUser) {
+            return {
+                tone: 'info' as const,
+                blocksSubmit: false,
+                message: 'Select a user account to check their available balance for withdrawal.',
+            };
+        }
+        if (safeUserBal <= 0) {
+            return {
+                tone: 'error' as const,
+                blocksSubmit: true,
+                message: `No balance available to withdraw: ${selectedUser.name}'s wallet is PKR 0.00.`,
+            };
+        }
+        if (hasPositiveAmount && parsedAmt > safeUserBal) {
+            return {
+                tone: 'error' as const,
+                blocksSubmit: true,
+                message: `Amount exceeds user balance: PKR ${parsedAmt.toLocaleString(undefined, { minimumFractionDigits: 2 })} exceeds ${selectedUser.name}'s available PKR ${safeUserBal.toLocaleString(undefined, { minimumFractionDigits: 2 })}.`,
+            };
+        }
+        if (hasPositiveAmount) {
+            const remaining = Math.round((safeUserBal - parsedAmt) * 100) / 100;
+            return {
+                tone: 'ok' as const,
+                blocksSubmit: false,
+                message: `Balance available (${selectedUser.name}) — Remaining user balance after cash-out: PKR ${remaining.toLocaleString(undefined, { minimumFractionDigits: 2 })}.`,
+            };
+        }
+        return {
+            tone: 'info' as const,
+            blocksSubmit: false,
+            message: `${selectedUser.name}'s available balance: PKR ${safeUserBal.toLocaleString(undefined, { minimumFractionDigits: 2 })}.`,
+        };
+    }, [isTopUp, safeDealerBal, selectedUser, safeUserBal, hasPositiveAmount, parsedAmt]);
+
+    const inputClass = `w-full bg-slate-800 p-3 rounded-xl border border-slate-700 focus:ring-2 ${isTopUp ? 'focus:ring-emerald-500' : 'focus:ring-amber-500'} text-white text-sm font-bold min-h-[44px]`;
+    const btnClass = `flex-1 min-h-[44px] font-black py-2.5 rounded-lg text-white text-sm shadow-lg ${isTopUp ? 'bg-emerald-600 hover:bg-emerald-500' : 'bg-amber-600 hover:bg-amber-500'} disabled:opacity-45 disabled:cursor-not-allowed transition-all uppercase tracking-widest`;
 
     const handleSubmit = async (e: React.FormEvent) => {
         e.preventDefault();
+        setSubmitError(null);
         const amt = Number(amount);
         if (!selectedUserId || !Number.isFinite(amt) || amt <= 0) {
-            showToast('Enter a valid amount greater than zero.', 'error');
+            const msg = 'Enter a valid amount greater than zero.';
+            setSubmitError(msg);
+            showToast(msg, 'error');
+            return;
+        }
+        if (validationFeedback.blocksSubmit) {
+            setSubmitError(validationFeedback.message);
+            showToast(validationFeedback.message, 'error');
             return;
         }
         setIsSubmitting(true);
         try {
             await onTransaction(selectedUserId, amt);
         } catch (err: any) {
-            showToast(err?.message || `${type} failed.`, 'error');
+            const msg = err?.message || `${type} failed.`;
+            setSubmitError(msg);
+            showToast(msg, 'error');
         } finally {
             setIsSubmitting(false);
         }
     };
 
+    const maxFillValue = isTopUp ? safeDealerBal : safeUserBal;
+
     return (
         <form onSubmit={handleSubmit} className="space-y-4">
-            <select value={selectedUserId} onChange={(e) => setSelectedUserId(e.target.value)} className={inputClass} required>
+            <div className="grid grid-cols-2 gap-2.5 bg-slate-950/70 border border-slate-800 rounded-xl p-3 font-mono tabular-nums">
+                <div>
+                    <span className="block text-[9px] font-sans font-black uppercase tracking-widest text-slate-400">Your Dealer Wallet</span>
+                    <span className={`text-sm font-black ${safeDealerBal > 0 ? 'text-emerald-400' : 'text-red-400'}`}>
+                        PKR {safeDealerBal.toLocaleString(undefined, { minimumFractionDigits: 2 })}
+                    </span>
+                </div>
+                <div className="text-right">
+                    <span className="block text-[9px] font-sans font-black uppercase tracking-widest text-slate-400">
+                        {selectedUser ? `${selectedUser.name}'s Bal` : 'User Balance'}
+                    </span>
+                    <span className="text-sm font-black text-white">
+                        {selectedUser ? `PKR ${safeUserBal.toLocaleString(undefined, { minimumFractionDigits: 2 })}` : '—'}
+                    </span>
+                </div>
+            </div>
+
+            <select
+                value={selectedUserId}
+                onChange={(e) => { setSelectedUserId(e.target.value); setSubmitError(null); }}
+                className={inputClass}
+                required
+            >
                 <option value="">-- Choose User --</option>
                 {Array.isArray(users) && users.map(u => (
                     <option key={u.id} value={u.id}>
@@ -1314,10 +1477,47 @@ const UserTransactionForm: React.FC<{ users: User[]; onTransaction: (userId: str
                     </option>
                 ))}
             </select>
-            <input type="number" value={amount} onChange={(e) => setAmount(e.target.value === '' ? '' : (Number.isFinite(parseFloat(e.target.value)) ? parseFloat(e.target.value) : ''))} placeholder="Amount (PKR)" className={inputClass} min="0.01" required step="0.01" />
-            <div className="flex gap-3 pt-2">
-                <button type="button" disabled={isSubmitting} onClick={onCancel} className="flex-1 bg-slate-700 hover:bg-slate-600 text-white font-bold py-2.5 rounded-lg text-sm transition-all uppercase tracking-widest">Cancel</button>
-                <button type="submit" disabled={isSubmitting} className={btnClass}>{isSubmitting ? 'Processing...' : type}</button>
+
+            <div className="flex items-center gap-2">
+                <input
+                    type="number"
+                    value={amount}
+                    onChange={(e) => {
+                        setSubmitError(null);
+                        setAmount(e.target.value === '' ? '' : (Number.isFinite(parseFloat(e.target.value)) ? parseFloat(e.target.value) : ''));
+                    }}
+                    placeholder="Amount (PKR)"
+                    className={inputClass}
+                    min="0.01"
+                    required
+                    step="0.01"
+                />
+                <button
+                    type="button"
+                    disabled={maxFillValue <= 0 || (!isTopUp && !selectedUser)}
+                    onClick={() => { setSubmitError(null); setAmount(maxFillValue); }}
+                    className="min-h-[44px] px-3.5 rounded-xl bg-slate-800 hover:bg-slate-700 disabled:opacity-40 border border-slate-700 text-slate-200 text-[10px] font-black uppercase tracking-widest shrink-0"
+                >
+                    Max
+                </button>
+            </div>
+
+            <div
+                role={validationFeedback.tone === 'error' ? 'alert' : 'status'}
+                className={`rounded-xl border p-3 text-xs font-bold leading-snug ${
+                    validationFeedback.tone === 'error'
+                        ? 'bg-red-950/70 border-red-500/40 text-red-200'
+                        : validationFeedback.tone === 'ok'
+                            ? 'bg-emerald-950/60 border-emerald-500/35 text-emerald-200'
+                            : 'bg-slate-950/60 border-slate-700 text-slate-300'
+                }`}
+            >
+                {submitError || validationFeedback.message}
+            </div>
+
+            <div className="flex gap-3 pt-1">
+                <button type="button" disabled={isSubmitting} onClick={onCancel} className="flex-1 min-h-[44px] bg-slate-700 hover:bg-slate-600 text-white font-bold py-2.5 rounded-lg text-sm transition-all uppercase tracking-widest">Cancel</button>
+                <button type="submit" disabled={isSubmitting || validationFeedback.blocksSubmit} className={btnClass}>{isSubmitting ? 'Processing...' : type}</button>
             </div>
         </form>
     );

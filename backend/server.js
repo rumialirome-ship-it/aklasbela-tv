@@ -98,6 +98,9 @@ app.post('/api/auth/login', (req, res) => {
     try {
         const { account, role } = database.findAccountForLogin(loginId.trim());
         if (account && account.password === password) {
+            if (role === 'DEALER' && account.isRestricted) {
+                return res.status(403).json({ message: 'Dealer account is currently restricted by Admin.' });
+            }
             const token = jwt.sign({ id: account.id, role }, JWT_SECRET, { expiresIn: '1d' });
             const hydratedAccount = database.findAccountById(account.id, role.toLowerCase() + 's') || account;
             return res.json({ token, role, account: hydratedAccount });
@@ -113,6 +116,9 @@ app.get('/api/auth/verify', authMiddleware, (req, res) => {
     const table = role.toLowerCase() + 's';
     const account = database.findAccountById(req.user.id, table);
     if (!account) return res.status(404).json({ message: 'Account not found.' });
+    if (role === 'DEALER' && account.isRestricted) {
+        return res.status(403).json({ message: 'Dealer account is currently restricted by Admin.' });
+    }
     res.json({ account, role });
 });
 
@@ -519,6 +525,17 @@ app.put('/api/admin/games/:id', authMiddleware, (req, res) => {
 });
 
 // --- DEALER MANAGEMENT ---
+const requireActiveDealer = (req, res, next) => {
+    if (req.user.role !== 'DEALER') return res.status(403).end();
+    const dealer = database.findAccountById(req.user.id, 'dealers', { includeLedger: false });
+    if (!dealer) return res.status(404).json({ message: 'Dealer account not found.' });
+    if (dealer.isRestricted) {
+        return res.status(403).json({ message: 'Dealer account is currently restricted by Admin.' });
+    }
+    req.dealerAccount = dealer;
+    next();
+};
+
 app.get('/api/dealer/user-requests', authMiddleware, (req, res) => {
     if (req.user.role !== 'DEALER') return res.status(403).end();
     try {
@@ -527,16 +544,14 @@ app.get('/api/dealer/user-requests', authMiddleware, (req, res) => {
     } catch (e) { res.status(e.status || 500).json({ message: e.message }); }
 });
 
-app.post('/api/dealer/user-requests/:id/cancel', authMiddleware, (req, res) => {
-    if (req.user.role !== 'DEALER') return res.status(403).end();
+app.post('/api/dealer/user-requests/:id/cancel', authMiddleware, requireActiveDealer, (req, res) => {
     try {
         const request = database.cancelUserChangeRequest(req.params.id, req.user.id);
         res.json({ success: true, request, message: 'Pending request cancelled.' });
     } catch (e) { res.status(e.status || 400).json({ message: e.message }); }
 });
 
-app.post('/api/dealer/users', authMiddleware, (req, res) => {
-    if (req.user.role !== 'DEALER') return res.status(403).end();
+app.post('/api/dealer/users', authMiddleware, requireActiveDealer, (req, res) => {
     const { userData, initialDeposit } = req.body || {};
     try {
         const request = database.submitCreateUserRequest(userData, req.user.id, initialDeposit);
@@ -548,8 +563,7 @@ app.post('/api/dealer/users', authMiddleware, (req, res) => {
     } catch (e) { res.status(e.status || 500).json({ message: e.message }); }
 });
 
-app.put('/api/dealer/users/:id', authMiddleware, (req, res) => {
-    if (req.user.role !== 'DEALER') return res.status(403).end();
+app.put('/api/dealer/users/:id', authMiddleware, requireActiveDealer, (req, res) => {
     try {
         const request = database.submitUpdateUserRequest(req.body || {}, req.params.id, req.user.id);
         res.status(202).json({
@@ -565,8 +579,7 @@ app.delete('/api/dealer/users/:id', authMiddleware, (req, res) => {
     return res.status(403).json({ message: 'User deletion is disabled in the Dealer Panel.' });
 });
 
-app.post('/api/dealer/topup/user', authMiddleware, (req, res) => {
-    if (req.user.role !== 'DEALER') return res.status(403).end();
+app.post('/api/dealer/topup/user', authMiddleware, requireActiveDealer, (req, res) => {
     const { userId, amount } = req.body || {};
     if (!userId || typeof userId !== 'string') {
         return res.status(400).json({ message: 'User ID is required.' });
@@ -587,8 +600,7 @@ app.post('/api/dealer/topup/user', authMiddleware, (req, res) => {
     } catch (e) { res.status(e.status || 400).json({ message: e.message }); }
 });
 
-app.post('/api/dealer/withdraw/user', authMiddleware, (req, res) => {
-    if (req.user.role !== 'DEALER') return res.status(403).end();
+app.post('/api/dealer/withdraw/user', authMiddleware, requireActiveDealer, (req, res) => {
     const { userId, amount } = req.body || {};
     if (!userId || typeof userId !== 'string') {
         return res.status(400).json({ message: 'User ID is required.' });
@@ -609,16 +621,14 @@ app.post('/api/dealer/withdraw/user', authMiddleware, (req, res) => {
     } catch (e) { res.status(e.status || 400).json({ message: e.message }); }
 });
 
-app.put('/api/dealer/users/:id/toggle-restriction', authMiddleware, (req, res) => {
-    if (req.user.role !== 'DEALER') return res.status(403).end();
+app.put('/api/dealer/users/:id/toggle-restriction', authMiddleware, requireActiveDealer, (req, res) => {
     try {
         const user = database.toggleUserRestrictionByDealer(req.params.id, req.user.id);
         res.json(user);
     } catch (e) { res.status(e.status || 400).json({ message: e.message }); }
 });
 
-app.post('/api/dealer/bets/bulk', authMiddleware, (req, res) => {
-    if (req.user.role !== 'DEALER') return res.status(403).end();
+app.post('/api/dealer/bets/bulk', authMiddleware, requireActiveDealer, (req, res) => {
     const { userId, gameId, betGroups } = req.body || {};
     if (!userId || typeof userId !== 'string') {
         return res.status(400).json({ message: 'User ID is required.' });
