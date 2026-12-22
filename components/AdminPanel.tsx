@@ -180,13 +180,44 @@ const AdminPanel: React.FC<any> = ({
     const [isLoadingSecondReport, setIsLoadingSecondReport] = useState(false);
     const [isLoadingStakes, setIsLoadingStakes] = useState(false);
 
-    // Bet Search State
+    // Bet Search State (Server Paginated)
     const [betSearch, setBetSearch] = useState('');
     const [betDateRange, setBetDateRange] = useState<DateRangeFilter>(EMPTY_DATE_RANGE);
-    const [archiveBets, setArchiveBets] = useState<Bet[] | null>(null);
-    const [isLoadingArchiveBets, setIsLoadingArchiveBets] = useState(false);
+    const [betSearchPage, setBetSearchPage] = useState(1);
+    const [betQueryState, setBetQueryState] = useState<{
+        items: any[];
+        total: number;
+        page: number;
+        totalPages: number;
+        loading: boolean;
+    }>({ items: [], total: 0, page: 1, totalPages: 1, loading: false });
 
-    // Account Ledger Trace Archive State
+    // Live Number Exposure & Limit Alerts State
+    const [exposureData, setExposureData] = useState<{
+        summary: { criticalCount: number; warningCount: number; totalOpenStake: number; openMarketsCount: number; highestExposureGame: string | null };
+        alerts: any[];
+        topExposures: any[];
+        personalCapAlerts: any[];
+    } | null>(null);
+    const [loadingExposure, setLoadingExposure] = useState(false);
+
+    // Server-paginated Dealers & Users States (10 per page)
+    const [serverDealersState, setServerDealersState] = useState<{
+        items: Dealer[];
+        total: number;
+        page: number;
+        totalPages: number;
+        loading: boolean;
+    } | null>(null);
+    const [serverUsersState, setServerUsersState] = useState<{
+        items: User[];
+        total: number;
+        page: number;
+        totalPages: number;
+        loading: boolean;
+    } | null>(null);
+
+    // Account Ledger Trace Archive / Current Cycle State
     const [ledgerDateRange, setLedgerDateRange] = useState<DateRangeFilter>(EMPTY_DATE_RANGE);
     const [archiveAccountLedger, setArchiveAccountLedger] = useState<LedgerEntry[] | null>(null);
     const [isLoadingAccountLedger, setIsLoadingAccountLedger] = useState(false);
@@ -389,29 +420,60 @@ const AdminPanel: React.FC<any> = ({
     }, [stakeDateRange, stakeGameId, buildStakeSummaryUrl, fetchWithAuth]);
 
     useEffect(() => {
+        setBetSearchPage(1);
+    }, [betSearch, betDateRange, betSort]);
+
+    useEffect(() => {
+        if (activeTab !== 'live') return;
         let cancelled = false;
-        if (!hasBetDate) {
-            setArchiveBets(null);
-            setIsLoadingArchiveBets(false);
-            return;
-        }
-        const load = async () => {
-            setIsLoadingArchiveBets(true);
+        const timer = setTimeout(async () => {
+            setBetQueryState(prev => ({ ...prev, loading: true }));
             try {
-                const res = await fetchWithAuth(`/api/admin/bets?${buildDateRangeQuery(betDateRange)}`);
+                const params = new URLSearchParams(hasBetDate ? buildDateRangeQuery(betDateRange) : '');
+                if (betSearch.trim()) params.set('search', betSearch.trim());
+                params.set('sortKey', betSort.key);
+                params.set('sortDir', betSort.direction);
+                params.set('page', String(betSearchPage));
+                params.set('pageSize', '20');
+                const res = await fetchWithAuth(`/api/admin/bets/query?${params.toString()}`);
+                if (!res.ok) throw new Error('Failed to query bets');
                 const data = await res.json();
                 if (!cancelled) {
-                    setArchiveBets((data.bets || []).map((b: any) => ({ ...b, timestamp: new Date(b.timestamp) })));
+                    setBetQueryState({
+                        items: (data.items || []).map((b: any) => ({ ...b, timestamp: new Date(b.timestamp) })),
+                        total: Number(data.total) || 0,
+                        page: Number(data.page) || 1,
+                        totalPages: Number(data.totalPages) || 1,
+                        loading: false,
+                    });
                 }
-            } catch (e) {
-                if (!cancelled) setArchiveBets([]);
+            } catch {
+                if (!cancelled) setBetQueryState(prev => ({ ...prev, loading: false }));
+            }
+        }, betSearch ? 200 : 0);
+        return () => { cancelled = true; clearTimeout(timer); };
+    }, [activeTab, betDateRange, hasBetDate, betSearch, betSort, betSearchPage, bets, fetchWithAuth]);
+
+    useEffect(() => {
+        if (activeTab !== 'dashboard' && activeTab !== 'stakes' && activeTab !== 'limits') return;
+        let cancelled = false;
+        const loadExposure = async () => {
+            setLoadingExposure(true);
+            try {
+                const gParam = activeTab === 'stakes' && stakeGameId ? `?gameId=${encodeURIComponent(stakeGameId)}` : '';
+                const res = await fetchWithAuth(`/api/admin/exposure${gParam}`);
+                if (!res.ok) return;
+                const data = await res.json();
+                if (!cancelled) setExposureData(data);
+            } catch {
+                // ignore transient exposure errors
             } finally {
-                if (!cancelled) setIsLoadingArchiveBets(false);
+                if (!cancelled) setLoadingExposure(false);
             }
         };
-        load();
+        loadExposure();
         return () => { cancelled = true; };
-    }, [betDateRange, hasBetDate, fetchWithAuth]);
+    }, [activeTab, stakeGameId, bets, limits, fetchWithAuth]);
 
     useEffect(() => {
         setLedgerDateRange(EMPTY_DATE_RANGE);
@@ -421,7 +483,13 @@ const AdminPanel: React.FC<any> = ({
 
     useEffect(() => {
         let cancelled = false;
-        if (!viewingLedger || !hasLedgerDate) {
+        if (!viewingLedger) {
+            setArchiveAccountLedger(null);
+            setIsLoadingAccountLedger(false);
+            return;
+        }
+        const accountType = viewingLedger.type || 'dealer';
+        if (accountType === 'admin' && !hasLedgerDate) {
             setArchiveAccountLedger(null);
             setIsLoadingAccountLedger(false);
             return;
@@ -429,11 +497,11 @@ const AdminPanel: React.FC<any> = ({
         const load = async () => {
             setIsLoadingAccountLedger(true);
             try {
-                const q = buildDateRangeQuery(ledgerDateRange);
-                const accountType = viewingLedger.type || 'dealer';
-                const url = accountType === 'admin'
-                    ? `/api/admin/ledger?${q}`
-                    : `/api/admin/accounts/${encodeURIComponent(accountType)}/${encodeURIComponent(viewingLedger.id)}/ledger?${q}`;
+                const q = hasLedgerDate ? buildDateRangeQuery(ledgerDateRange) : '';
+                const base = accountType === 'admin'
+                    ? `/api/admin/ledger`
+                    : `/api/admin/accounts/${encodeURIComponent(accountType)}/${encodeURIComponent(viewingLedger.id)}/ledger`;
+                const url = q ? `${base}?${q}` : base;
                 const res = await fetchWithAuth(url);
                 const data = await res.json();
                 if (!cancelled) {
@@ -697,27 +765,8 @@ const AdminPanel: React.FC<any> = ({
     };
 
     const filteredBets = useMemo(() => {
-        const source = hasBetDate ? (archiveBets || []) : (bets || []);
-        const filtered = [...source].reverse().filter(b => {
-            const user = users.find((u: User) => u.id === b.userId);
-            const dealer = dealers.find((d: Dealer) => d.id === b.dealerId);
-            const game = games.find((g: Game) => g.id === b.gameId);
-            const search = betSearch.toLowerCase();
-            return !search ||
-                user?.name.toLowerCase().includes(search) ||
-                dealer?.name.toLowerCase().includes(search) ||
-                game?.name.toLowerCase().includes(search) ||
-                b.userId.toLowerCase().includes(search) ||
-                b.numbers.some((n: string) => n.includes(search));
-        });
-        return sortItems(filtered, betSort, {
-            date: (b) => new Date(b.timestamp).getTime(),
-            user: (b) => users.find((u: User) => u.id === b.userId)?.name || b.userId,
-            dealer: (b) => dealers.find((d: Dealer) => d.id === b.dealerId)?.name || b.dealerId,
-            game: (b) => games.find((g: Game) => g.id === b.gameId)?.name || b.gameId,
-            stake: (b) => Number(b.totalAmount) || 0,
-        });
-    }, [bets, archiveBets, users, dealers, games, betSearch, hasBetDate, betSort]);
+        return betQueryState.items;
+    }, [betQueryState.items]);
 
     const filteredSecondTransactions = useMemo(() => {
         const list = secondWalletReport?.transactions || [];
@@ -1071,12 +1120,51 @@ const AdminPanel: React.FC<any> = ({
     }, [dealers, dealerSearch, dealerSort]);
 
     useEffect(() => { setDealersPage(1); }, [dealerSearch, dealerSort]);
-    const totalDealerPages = Math.max(1, Math.ceil(filteredSortedDealers.length / ADMIN_PAGE_SIZE));
+
+    useEffect(() => {
+        if (activeTab !== 'dealers') return;
+        let cancelled = false;
+        const timer = setTimeout(async () => {
+            setServerDealersState(prev => prev ? { ...prev, loading: true } : { items: [], total: 0, page: dealersPage, totalPages: 1, loading: true });
+            try {
+                const params = new URLSearchParams({
+                    search: dealerSearch.trim(),
+                    sortKey: dealerSort.key,
+                    sortDir: dealerSort.direction,
+                    page: String(dealersPage),
+                    pageSize: String(ADMIN_PAGE_SIZE),
+                });
+                const res = await fetchWithAuth(`/api/admin/dealers?${params.toString()}`);
+                if (!res.ok) throw new Error('Failed to fetch dealers');
+                const data = await res.json();
+                if (!cancelled && Array.isArray(data.items)) {
+                    setServerDealersState({
+                        items: data.items,
+                        total: Number(data.total) || 0,
+                        page: Number(data.page) || 1,
+                        totalPages: Number(data.totalPages) || 1,
+                        loading: false,
+                    });
+                }
+            } catch {
+                if (!cancelled) setServerDealersState(null);
+            }
+        }, dealerSearch ? 180 : 0);
+        return () => { cancelled = true; clearTimeout(timer); };
+    }, [activeTab, dealerSearch, dealerSort, dealersPage, dealers, fetchWithAuth]);
+
+    const totalDealersCount = serverDealersState ? serverDealersState.total : filteredSortedDealers.length;
+    const totalDealerPages = serverDealersState
+        ? serverDealersState.totalPages
+        : Math.max(1, Math.ceil(filteredSortedDealers.length / ADMIN_PAGE_SIZE));
     const safeDealersPage = Math.min(dealersPage, totalDealerPages);
     const paginatedDealers = useMemo(() => {
+        if (serverDealersState && !serverDealersState.loading) {
+            return serverDealersState.items;
+        }
         const start = (safeDealersPage - 1) * ADMIN_PAGE_SIZE;
         return filteredSortedDealers.slice(start, start + ADMIN_PAGE_SIZE);
-    }, [filteredSortedDealers, safeDealersPage]);
+    }, [serverDealersState, filteredSortedDealers, safeDealersPage]);
 
     const handleToggleDealerRestriction = async (dealer: Dealer) => {
         setTogglingDealerId(dealer.id);
@@ -1124,12 +1212,52 @@ const AdminPanel: React.FC<any> = ({
     }, [users, userSearch, userDealerFilter, userSort]);
 
     useEffect(() => { setUsersPage(1); }, [userSearch, userDealerFilter, userSort]);
-    const totalUserPages = Math.max(1, Math.ceil(filteredSortedUsers.length / ADMIN_PAGE_SIZE));
+
+    useEffect(() => {
+        if (activeTab !== 'users') return;
+        let cancelled = false;
+        const timer = setTimeout(async () => {
+            setServerUsersState(prev => prev ? { ...prev, loading: true } : { items: [], total: 0, page: usersPage, totalPages: 1, loading: true });
+            try {
+                const params = new URLSearchParams({
+                    search: userSearch.trim(),
+                    dealerId: userDealerFilter,
+                    sortKey: userSort.key,
+                    sortDir: userSort.direction,
+                    page: String(usersPage),
+                    pageSize: String(ADMIN_PAGE_SIZE),
+                });
+                const res = await fetchWithAuth(`/api/admin/users?${params.toString()}`);
+                if (!res.ok) throw new Error('Failed to fetch users');
+                const data = await res.json();
+                if (!cancelled && Array.isArray(data.items)) {
+                    setServerUsersState({
+                        items: data.items,
+                        total: Number(data.total) || 0,
+                        page: Number(data.page) || 1,
+                        totalPages: Number(data.totalPages) || 1,
+                        loading: false,
+                    });
+                }
+            } catch {
+                if (!cancelled) setServerUsersState(null);
+            }
+        }, userSearch ? 180 : 0);
+        return () => { cancelled = true; clearTimeout(timer); };
+    }, [activeTab, userSearch, userDealerFilter, userSort, usersPage, users, fetchWithAuth]);
+
+    const totalUsersCount = serverUsersState ? serverUsersState.total : filteredSortedUsers.length;
+    const totalUserPages = serverUsersState
+        ? serverUsersState.totalPages
+        : Math.max(1, Math.ceil(filteredSortedUsers.length / ADMIN_PAGE_SIZE));
     const safeUsersPage = Math.min(usersPage, totalUserPages);
     const paginatedUsers = useMemo(() => {
+        if (serverUsersState && !serverUsersState.loading) {
+            return serverUsersState.items;
+        }
         const start = (safeUsersPage - 1) * ADMIN_PAGE_SIZE;
         return filteredSortedUsers.slice(start, start + ADMIN_PAGE_SIZE);
-    }, [filteredSortedUsers, safeUsersPage]);
+    }, [serverUsersState, filteredSortedUsers, safeUsersPage]);
 
     useEffect(() => {
         setTrafficPage(1);
@@ -1230,6 +1358,40 @@ const AdminPanel: React.FC<any> = ({
                             </div>
                         </div>
                     </div>
+
+                    {exposureData && (exposureData.summary.criticalCount > 0 || exposureData.summary.warningCount > 0) && (
+                        <div className={`rounded-2xl border p-4 flex flex-wrap items-center justify-between gap-3 ${
+                            exposureData.summary.criticalCount > 0
+                                ? 'bg-red-950/45 border-red-500/35 text-red-100'
+                                : 'bg-amber-950/40 border-amber-500/35 text-amber-100'
+                        }`}>
+                            <div className="text-xs font-bold leading-snug tabular-nums">
+                                <span className={`uppercase tracking-widest font-black mr-2 ${exposureData.summary.criticalCount > 0 ? 'text-red-400' : 'text-amber-400'}`}>
+                                    {exposureData.summary.criticalCount > 0 ? 'Exposure Alert (Critical)' : 'Exposure Alert (Warning)'}
+                                </span>
+                                <span>
+                                    {exposureData.summary.criticalCount} critical · {exposureData.summary.warningCount} warning across {exposureData.summary.openMarketsCount} open market(s)
+                                    {exposureData.summary.highestExposureGame ? ` · Peak: ${exposureData.summary.highestExposureGame}` : ''}
+                                </span>
+                            </div>
+                            <div className="flex flex-wrap items-center gap-2 shrink-0">
+                                <button
+                                    type="button"
+                                    onClick={() => setActiveTab('stakes')}
+                                    className="min-h-[40px] px-4 py-2 rounded-xl bg-slate-900 hover:bg-slate-800 border border-white/15 text-white text-[10px] font-black uppercase tracking-widest"
+                                >
+                                    Inspect Stakes
+                                </button>
+                                <button
+                                    type="button"
+                                    onClick={() => setActiveTab('limits')}
+                                    className="min-h-[40px] px-4 py-2 rounded-xl bg-red-600 hover:bg-red-500 text-white text-[10px] font-black uppercase tracking-widest"
+                                >
+                                    Manage Limits
+                                </button>
+                            </div>
+                        </div>
+                    )}
 
                     <div className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-4 gap-6">
                         <StatCard title="Gross Collection" value={`PKR ${totalCollectionToday.toLocaleString()}`} color="text-white" icon={Icons.chartBar} />
@@ -2723,26 +2885,34 @@ const AdminPanel: React.FC<any> = ({
                                     </tr>
                                 </thead>
                                 <tbody className="divide-y divide-white/5 font-mono text-[10px]">
-                                    {isLoadingArchiveBets ? (
-                                        <tr><td colSpan={6} className="p-20 text-center text-sky-400 font-bold uppercase tracking-widest animate-pulse">Loading bets for {betDateLabel}...</td></tr>
+                                    {betQueryState.loading && filteredBets.length === 0 ? (
+                                        <tr><td colSpan={6} className="p-20 text-center text-sky-400 font-bold uppercase tracking-widest animate-pulse">Loading bets{hasBetDate ? ` for ${betDateLabel}` : ''}...</td></tr>
                                     ) : filteredBets.length === 0 ? (
                                         <tr><td colSpan={6} className="p-20 text-center text-slate-600 font-bold uppercase tracking-widest">{hasBetDate ? `No bets recorded for ${betDateLabel}` : 'No matching bets in current cycle'}</td></tr>
-                                    ) : filteredBets.slice(0, 200).map((bet: Bet) => (
+                                    ) : filteredBets.map((bet: any) => (
                                         <tr key={bet.id} className="hover:bg-white/[0.02] transition-colors">
                                             <td className="p-6 text-slate-500 whitespace-nowrap">{new Date(bet.timestamp).toLocaleString([], { dateStyle: 'short', timeStyle: 'short' })}</td>
                                             <td className="p-6">
-                                                <p className="font-bold text-white uppercase">{(users as User[]).find((u: User) => u.id === bet.userId)?.name || bet.userId}</p>
+                                                <p className="font-bold text-white uppercase">{bet.userName || (users as User[]).find((u: User) => u.id === bet.userId)?.name || bet.userId}</p>
                                                 <p className="opacity-50">{bet.userId}</p>
                                             </td>
-                                            <td className="p-6 text-slate-400">{(dealers as Dealer[]).find((d: Dealer) => d.id === bet.dealerId)?.name || bet.dealerId}</td>
-                                            <td className="p-6 text-sky-400 font-black">{(games as Game[]).find((g: Game) => g.id === bet.gameId)?.name}</td>
-                                            <td className="p-6 text-slate-300 min-w-[180px] max-w-md break-words whitespace-normal leading-relaxed">{bet.numbers.join(', ')}</td>
-                                            <td className="p-6 text-right font-black text-white">PKR {bet.totalAmount.toLocaleString()}</td>
+                                            <td className="p-6 text-slate-400">{bet.dealerName || (dealers as Dealer[]).find((d: Dealer) => d.id === bet.dealerId)?.name || bet.dealerId}</td>
+                                            <td className="p-6 text-sky-400 font-black">{bet.gameName || (games as Game[]).find((g: Game) => g.id === bet.gameId)?.name}</td>
+                                            <td className="p-6 text-slate-300 min-w-[180px] max-w-md break-words whitespace-normal leading-relaxed">{Array.isArray(bet.numbers) ? bet.numbers.join(', ') : ''}</td>
+                                            <td className="p-6 text-right font-black text-white tabular-nums">PKR {Number(bet.totalAmount || 0).toLocaleString()}</td>
                                         </tr>
                                     ))}
                                 </tbody>
                             </table>
                         </div>
+                        <Pagination
+                            currentPage={betQueryState.page}
+                            totalItems={betQueryState.total}
+                            pageSize={20}
+                            onPageChange={setBetSearchPage}
+                            variant="admin"
+                            itemLabel="bets"
+                        />
                     </div>
                 </div>
             )}
@@ -3949,6 +4119,89 @@ const AdminPanel: React.FC<any> = ({
                                     </div>
                                 </div>
 
+                                {!hasStakeDate && exposureData && (
+                                    <div className="bg-slate-900/50 border border-white/10 rounded-[2rem] p-4 sm:p-6 space-y-4">
+                                        <div className="flex flex-wrap items-center justify-between gap-3">
+                                            <div>
+                                                <h4 className="text-xs font-black text-amber-400 uppercase tracking-widest">
+                                                    Live Number Exposure &amp; Risk Alerts · {activeMarketLabel}
+                                                </h4>
+                                                <p className="text-[11px] font-mono text-slate-400 mt-0.5 tabular-nums">
+                                                    Real-time limit utilization and payout vs 90% winner pool
+                                                </p>
+                                            </div>
+                                            <div className="flex flex-wrap items-center gap-3 text-[11px] font-mono tabular-nums">
+                                                <span className="text-red-400 font-black uppercase">{exposureData.summary.criticalCount} Critical</span>
+                                                <span className="text-amber-400 font-black uppercase">{exposureData.summary.warningCount} Warning</span>
+                                                <span className="text-slate-300">Open Pool: PKR {exposureData.summary.totalOpenStake.toLocaleString()}</span>
+                                                {loadingExposure && <span className="text-sky-400 animate-pulse">Syncing...</span>}
+                                            </div>
+                                        </div>
+
+                                        {exposureData.alerts.length > 0 && (
+                                            <div className="grid grid-cols-1 md:grid-cols-2 lg:grid-cols-3 gap-3">
+                                                {exposureData.alerts.slice(0, 9).map((a: any, idx: number) => (
+                                                    <div key={`${a.gameId}-${a.subGameType}-${a.number}-${idx}`} className={`rounded-2xl border p-3.5 font-mono tabular-nums ${
+                                                        a.severity === 'CRITICAL'
+                                                            ? 'bg-red-950/35 border-red-500/35'
+                                                            : 'bg-amber-950/30 border-amber-500/30'
+                                                    }`}>
+                                                        <div className="flex items-center justify-between gap-2">
+                                                            <span className="text-white font-black text-sm">{a.gameName} #{a.number}</span>
+                                                            <span className={`text-[10px] font-black uppercase ${a.severity === 'CRITICAL' ? 'text-red-400' : 'text-amber-400'}`}>
+                                                                {a.severity}
+                                                            </span>
+                                                        </div>
+                                                        <p className="text-[10px] text-slate-400 mt-0.5">{a.subGameType} · {a.uniqueUsers} player(s)</p>
+                                                        <p className="text-xs text-slate-200 mt-1.5">
+                                                            Stake: <strong>PKR {Number(a.currentStake || 0).toLocaleString()}</strong>
+                                                            {a.globalLimit > 0 ? ` / ${Number(a.globalLimit).toLocaleString()} (${a.utilizationPct}%)` : ''}
+                                                        </p>
+                                                        <p className="text-[10px] text-slate-300 mt-0.5">
+                                                            Est. Payout: PKR {Number(a.potentialPayout || 0).toLocaleString()} · {a.reason}
+                                                        </p>
+                                                    </div>
+                                                ))}
+                                            </div>
+                                        )}
+
+                                        {exposureData.topExposures.length > 0 && (
+                                            <div className="overflow-x-auto">
+                                                <table className="w-full text-left min-w-[640px] font-mono text-xs tabular-nums">
+                                                    <thead className="bg-white/5">
+                                                        <tr>
+                                                            <th className="p-3 text-[9px] font-black text-slate-400 uppercase tracking-widest">Market / #</th>
+                                                            <th className="p-3 text-[9px] font-black text-slate-400 uppercase tracking-widest">Mode</th>
+                                                            <th className="p-3 text-[9px] font-black text-slate-400 uppercase tracking-widest text-right">Stake / Limit</th>
+                                                            <th className="p-3 text-[9px] font-black text-slate-400 uppercase tracking-widest text-right">Est. Payout / 90% Pool</th>
+                                                            <th className="p-3 text-[9px] font-black text-slate-400 uppercase tracking-widest text-right">Status</th>
+                                                        </tr>
+                                                    </thead>
+                                                    <tbody className="divide-y divide-white/5">
+                                                        {exposureData.topExposures.slice(0, 8).map((row: any, idx: number) => (
+                                                            <tr key={`${row.gameId}-${row.subGameType}-${row.number}-${idx}`} className="hover:bg-white/[0.02]">
+                                                                <td className="p-3 font-bold text-white">{row.gameName} <span className="text-red-400">#{row.number}</span></td>
+                                                                <td className="p-3 text-slate-300">{row.subGameType}</td>
+                                                                <td className="p-3 text-right text-slate-200">
+                                                                    PKR {Number(row.currentStake || 0).toLocaleString()}
+                                                                    {row.globalLimit > 0 ? <span className="text-slate-400"> / {Number(row.globalLimit).toLocaleString()}</span> : ''}
+                                                                </td>
+                                                                <td className="p-3 text-right text-amber-400 font-bold">
+                                                                    PKR {Number(row.potentialPayout || 0).toLocaleString()}
+                                                                    {row.winnerPool90 > 0 ? <span className="text-slate-400 font-normal"> / {Number(row.winnerPool90).toLocaleString()}</span> : ''}
+                                                                </td>
+                                                                <td className={`p-3 text-right text-[10px] font-black uppercase ${
+                                                                    row.severity === 'CRITICAL' ? 'text-red-400' : row.severity === 'WARNING' ? 'text-amber-400' : 'text-emerald-400'
+                                                                }`}>{row.severity}</td>
+                                                            </tr>
+                                                        ))}
+                                                    </tbody>
+                                                </table>
+                                            </div>
+                                        )}
+                                    </div>
+                                )}
+
                                 <div className="grid grid-cols-1 lg:grid-cols-2 gap-8">
                                     <div className="bg-slate-900/40 rounded-[2.5rem] border border-white/5 p-6 sm:p-8">
                                         <div className="flex flex-wrap justify-between items-center gap-3 mb-6">
@@ -4101,6 +4354,58 @@ const AdminPanel: React.FC<any> = ({
                             </tbody>
                         </table>
                     </div>
+
+                    {exposureData && (exposureData.alerts.length > 0 || exposureData.personalCapAlerts.length > 0) && (
+                        <div className="bg-slate-900/50 border border-white/10 rounded-[2rem] p-5 sm:p-6 space-y-4">
+                            <div className="flex flex-wrap items-center justify-between gap-2">
+                                <h4 className="text-xs font-black text-amber-400 uppercase tracking-widest">
+                                    Active Exposure &amp; Cap Alerts ({exposureData.summary.criticalCount} Critical · {exposureData.summary.warningCount} Warning)
+                                </h4>
+                                <button
+                                    type="button"
+                                    onClick={() => setActiveTab('stakes')}
+                                    className="text-[10px] font-black uppercase tracking-widest text-sky-400 hover:text-white underline underline-offset-4"
+                                >
+                                    Open Number Summary
+                                </button>
+                            </div>
+                            {exposureData.alerts.length > 0 && (
+                                <div className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-3 gap-3 font-mono text-xs tabular-nums">
+                                    {exposureData.alerts.slice(0, 6).map((a: any, idx: number) => (
+                                        <div key={`${a.gameId}-${a.subGameType}-${a.number}-${idx}`} className="rounded-xl border border-white/10 bg-slate-950/70 p-3">
+                                            <div className="flex items-center justify-between">
+                                                <span className="font-bold text-white">{a.gameName} #{a.number}</span>
+                                                <span className={`text-[10px] font-black uppercase ${a.severity === 'CRITICAL' ? 'text-red-400' : 'text-amber-400'}`}>{a.severity}</span>
+                                            </div>
+                                            <p className="text-[11px] text-slate-300 mt-1">
+                                                PKR {Number(a.currentStake || 0).toLocaleString()}
+                                                {a.globalLimit > 0 ? ` / ${Number(a.globalLimit).toLocaleString()} (${a.utilizationPct}%)` : ''}
+                                            </p>
+                                            <p className="text-[10px] text-slate-400 mt-0.5">{a.reason}</p>
+                                        </div>
+                                    ))}
+                                </div>
+                            )}
+                            {exposureData.personalCapAlerts.length > 0 && (
+                                <div className="space-y-2">
+                                    <p className="text-[10px] font-black text-sky-400 uppercase tracking-widest">User Per-Draw Limit Usage &ge; 80%</p>
+                                    <div className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-3 gap-2.5 font-mono text-xs tabular-nums">
+                                        {exposureData.personalCapAlerts.slice(0, 6).map((p: any, idx: number) => (
+                                            <div key={`${p.userId}-${p.gameId}-${idx}`} className="rounded-xl border border-white/10 bg-slate-950/70 p-3">
+                                                <div className="flex items-center justify-between gap-2">
+                                                    <span className="font-bold text-white truncate">{p.userName} · {p.gameName}</span>
+                                                    <span className={`text-[10px] font-black ${p.severity === 'CRITICAL' ? 'text-red-400' : 'text-amber-400'}`}>{p.utilizationPct}%</span>
+                                                </div>
+                                                <p className="text-[10px] text-slate-400 mt-0.5">
+                                                    PKR {Number(p.usedAmount || 0).toLocaleString()} / {Number(p.limitAmount || 0).toLocaleString()} (Dealer: {p.dealerId})
+                                                </p>
+                                            </div>
+                                        ))}
+                                    </div>
+                                </div>
+                            )}
+                        </div>
+                    )}
                 </div>
             )}
 
@@ -4874,7 +5179,7 @@ const AdminPanel: React.FC<any> = ({
                         </div>
                     )}
                     <div className="flex flex-col lg:flex-row justify-between items-start lg:items-center gap-4">
-                        <h3 className="text-xl font-black text-white russo uppercase tracking-tighter">Dealers Control ({filteredSortedDealers.length})</h3>
+                        <h3 className="text-xl font-black text-white russo uppercase tracking-tighter">Dealers Control ({totalDealersCount})</h3>
                         <div className="flex flex-wrap items-center gap-2.5 w-full lg:w-auto">
                             <input
                                 type="text"
@@ -4947,7 +5252,7 @@ const AdminPanel: React.FC<any> = ({
                                 </div>
                                 );
                             })}
-                            {filteredSortedDealers.length === 0 && (
+                            {paginatedDealers.length === 0 && (
                                 <div className="p-10 text-center text-xs font-mono text-slate-500 uppercase tracking-widest">No matching dealers</div>
                             )}
                         </div>
@@ -5009,7 +5314,7 @@ const AdminPanel: React.FC<any> = ({
                                         </tr>
                                         );
                                     })}
-                                    {filteredSortedDealers.length === 0 && (
+                                    {paginatedDealers.length === 0 && (
                                         <tr><td colSpan={5} className="p-16 text-center text-slate-600 uppercase tracking-widest text-xs font-mono">No matching dealers</td></tr>
                                     )}
                                 </tbody>
@@ -5017,7 +5322,7 @@ const AdminPanel: React.FC<any> = ({
                         </div>
                         <Pagination
                             currentPage={safeDealersPage}
-                            totalItems={filteredSortedDealers.length}
+                            totalItems={totalDealersCount}
                             pageSize={ADMIN_PAGE_SIZE}
                             onPageChange={setDealersPage}
                             variant="admin"
@@ -5049,7 +5354,7 @@ const AdminPanel: React.FC<any> = ({
                         </div>
                     )}
                     <div className="flex flex-col lg:flex-row justify-between items-start lg:items-center gap-4">
-                        <h3 className="text-xl font-black text-white russo uppercase tracking-tighter">Global User Registry ({filteredSortedUsers.length})</h3>
+                        <h3 className="text-xl font-black text-white russo uppercase tracking-tighter">Global User Registry ({totalUsersCount})</h3>
                         <div className="flex flex-wrap items-center gap-2.5 w-full lg:w-auto">
                             <input
                                 type="text"
@@ -5108,7 +5413,7 @@ const AdminPanel: React.FC<any> = ({
                                     </div>
                                 </div>
                             ))}
-                            {filteredSortedUsers.length === 0 && (
+                            {paginatedUsers.length === 0 && (
                                 <div className="p-10 text-center text-xs font-mono text-slate-500 uppercase tracking-widest">No matching users</div>
                             )}
                         </div>
@@ -5147,7 +5452,7 @@ const AdminPanel: React.FC<any> = ({
                                             </td>
                                         </tr>
                                     ))}
-                                    {filteredSortedUsers.length === 0 && (
+                                    {paginatedUsers.length === 0 && (
                                         <tr><td colSpan={4} className="p-16 text-center text-slate-600 uppercase tracking-widest text-xs font-mono">No matching users</td></tr>
                                     )}
                                 </tbody>
@@ -5155,7 +5460,7 @@ const AdminPanel: React.FC<any> = ({
                         </div>
                         <Pagination
                             currentPage={safeUsersPage}
-                            totalItems={filteredSortedUsers.length}
+                            totalItems={totalUsersCount}
                             pageSize={ADMIN_PAGE_SIZE}
                             onPageChange={setUsersPage}
                             variant="admin"
@@ -5506,12 +5811,10 @@ const AdminPanel: React.FC<any> = ({
                         </div>
                     </div>
                     {(() => {
-                        const liveRows = viewingLedger?.type === 'admin'
-                            ? (admin?.ledger || viewingLedger?.ledger || [])
-                            : viewingLedger?.type === 'user'
-                                ? ((users || []).find((u: User) => u.id === viewingLedger?.id)?.ledger || viewingLedger?.ledger || [])
-                                : ((dealers || []).find((d: Dealer) => d.id === viewingLedger?.id)?.ledger || viewingLedger?.ledger || []);
-                        const rows = hasLedgerDate ? (archiveAccountLedger || []) : liveRows;
+                        const liveAdminRows = admin?.ledger || viewingLedger?.ledger || [];
+                        const rows = viewingLedger?.type === 'admin'
+                            ? (hasLedgerDate ? (archiveAccountLedger || []) : liveAdminRows)
+                            : (archiveAccountLedger !== null ? archiveAccountLedger : (viewingLedger?.ledger || []));
                         const reversedRows = sortLedgerWithSeq(
                             rows,
                             'asc',

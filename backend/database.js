@@ -801,8 +801,16 @@ const connect = () => {
         try { db.prepare("ALTER TABLE bets ADD COLUMN dealerCommission REAL NOT NULL DEFAULT 0").run(); } catch (e) {}
         try { db.prepare("ALTER TABLE bets ADD COLUMN userCommission REAL NOT NULL DEFAULT 0").run(); } catch (e) {}
         try { db.prepare("CREATE INDEX IF NOT EXISTS idx_ledgers_account_ts ON ledgers(accountId, accountType, timestamp)").run(); } catch (e) {}
+        try { db.prepare("CREATE INDEX IF NOT EXISTS idx_ledgers_lower_account_ts ON ledgers(LOWER(accountId), UPPER(accountType), timestamp)").run(); } catch (e) {}
+        try { db.prepare("CREATE INDEX IF NOT EXISTS idx_users_dealerId ON users(LOWER(dealerId))").run(); } catch (e) {}
         try { db.prepare("CREATE INDEX IF NOT EXISTS idx_bets_cycleKey ON bets(cycleKey)").run(); } catch (e) {}
         try { db.prepare("CREATE INDEX IF NOT EXISTS idx_bets_timestamp ON bets(timestamp)").run(); } catch (e) {}
+        try { db.prepare("CREATE INDEX IF NOT EXISTS idx_bets_dealer_cycle ON bets(LOWER(dealerId), cycleKey, timestamp)").run(); } catch (e) {}
+        try { db.prepare("CREATE INDEX IF NOT EXISTS idx_bets_user_cycle ON bets(LOWER(userId), cycleKey, timestamp)").run(); } catch (e) {}
+        try { db.prepare("CREATE INDEX IF NOT EXISTS idx_bets_game_cycle ON bets(gameId, cycleKey)").run(); } catch (e) {}
+        try { db.prepare("CREATE INDEX IF NOT EXISTS idx_payouts_betId ON payout_records(betId)").run(); } catch (e) {}
+        try { db.prepare("CREATE INDEX IF NOT EXISTS idx_payouts_userId ON payout_records(LOWER(userId))").run(); } catch (e) {}
+        try { db.prepare("CREATE INDEX IF NOT EXISTS idx_settlements_cycle ON game_settlements(cycleKey, gameId)").run(); } catch (e) {}
         try {
             const metaRow = db.prepare("SELECT value FROM system_meta WHERE key = 'current_cycle_key'").get();
             const fallbackCycleKey = metaRow?.value || getActiveCycleWindow().activeCycleKey;
@@ -3034,7 +3042,534 @@ const updateDealer = (d, originalId) => {
     return findAccountById(nextId, 'dealers');
 };
 
-const findUsersByDealerId = (id) => db.prepare('SELECT id FROM users WHERE LOWER(dealerId) = LOWER(?)').all(id).map(u => findAccountById(u.id, 'users'));
+const hydrateAccountRow = (row, table, ledgerEntries = []) => {
+    const defaultPrizeRates = { oneDigitOpen: 90, oneDigitClose: 90, twoDigit: 900 };
+    const defaultBetLimits = { oneDigit: 1000, twoDigit: 5000, perDraw: 20000 };
+    const acc = { ...row };
+    acc.ledger = ledgerEntries;
+    if (acc.prizeRates && typeof acc.prizeRates === 'string') {
+        try { acc.prizeRates = JSON.parse(acc.prizeRates); } catch (e) { acc.prizeRates = defaultPrizeRates; }
+    } else if (!acc.prizeRates && table !== 'games') {
+        acc.prizeRates = defaultPrizeRates;
+    }
+    if (acc.betLimits && typeof acc.betLimits === 'string') {
+        try { acc.betLimits = JSON.parse(acc.betLimits); } catch (e) { acc.betLimits = defaultBetLimits; }
+    } else if (!acc.betLimits && table === 'users') {
+        acc.betLimits = defaultBetLimits;
+    }
+    if ('isRestricted' in acc) acc.isRestricted = !!acc.isRestricted;
+    return acc;
+};
+
+const findUsersByDealerId = (id, options = {}) => {
+    if (!db) return [];
+    const includeLedger = options.includeLedger !== false;
+    const rows = db.prepare('SELECT * FROM users WHERE LOWER(dealerId) = LOWER(?)').all(id);
+    if (rows.length === 0) return [];
+    let ledgerMap = null;
+    if (includeLedger) {
+        const { cycleStartISO } = getActiveCycleWindow();
+        const userIds = rows.map(r => String(r.id).toLowerCase());
+        const placeholders = userIds.map(() => '?').join(',');
+        const entries = db.prepare(
+            `SELECT * FROM ledgers WHERE UPPER(accountType) = 'USER' AND LOWER(accountId) IN (${placeholders}) AND timestamp >= ? ORDER BY timestamp ASC, rowid ASC`
+        ).all(...userIds, cycleStartISO);
+        ledgerMap = new Map();
+        entries.forEach(entry => {
+            const key = String(entry.accountId || '').toLowerCase();
+            if (!ledgerMap.has(key)) ledgerMap.set(key, []);
+            ledgerMap.get(key).push(entry);
+        });
+    }
+    return rows.map(r => hydrateAccountRow(r, 'users', ledgerMap?.get(String(r.id).toLowerCase()) || []));
+};
+
+const parsePagination = (rawPage, rawPageSize, defaultSize = 10, maxSize = 100) => {
+    const pageSize = Math.max(1, Math.min(maxSize, parseInt(rawPageSize, 10) || defaultSize));
+    const page = Math.max(1, parseInt(rawPage, 10) || 1);
+    return { page, pageSize };
+};
+
+const buildOrderClause = (sortKey, sortDir, allowedColumns, defaultCol = 'name ASC') => {
+    const col = allowedColumns[sortKey];
+    if (!col) return defaultCol;
+    const dir = String(sortDir || 'asc').toLowerCase() === 'desc' ? 'DESC' : 'ASC';
+    return `${col} ${dir}`;
+};
+
+const queryAdminDealers = ({ search = '', status = 'ALL', sortKey = 'name', sortDir = 'asc', page = 1, pageSize = 10 } = {}) => {
+    if (!db) return { items: [], total: 0, page: 1, pageSize: 10, totalPages: 1 };
+    const { page: p, pageSize: ps } = parsePagination(page, pageSize, 10, 100);
+    const cond = [];
+    const params = [];
+    const q = String(search || '').trim().toLowerCase();
+    if (q) {
+        const like = `%${q}%`;
+        cond.push('(LOWER(id) LIKE ? OR LOWER(name) LIKE ? OR LOWER(area) LIKE ?)');
+        params.push(like, like, like);
+    }
+    const st = String(status || 'ALL').toUpperCase();
+    if (st === 'ACTIVE') cond.push('COALESCE(isRestricted, 0) = 0');
+    else if (st === 'RESTRICTED') cond.push('COALESCE(isRestricted, 0) = 1');
+
+    const whereClause = cond.length > 0 ? `WHERE ${cond.join(' AND ')}` : '';
+    const total = Number(db.prepare(`SELECT COUNT(*) as c FROM dealers ${whereClause}`).get(...params)?.c) || 0;
+    const totalPages = Math.max(1, Math.ceil(total / ps));
+    const safePage = Math.min(p, totalPages);
+    const offset = (safePage - 1) * ps;
+
+    const orderBy = buildOrderClause(sortKey, sortDir, {
+        name: 'LOWER(name)',
+        id: 'LOWER(id)',
+        wallet: 'wallet',
+        comm: 'commissionRate'
+    }, 'LOWER(name) ASC');
+
+    const rows = db.prepare(`SELECT * FROM dealers ${whereClause} ORDER BY ${orderBy}, rowid ASC LIMIT ? OFFSET ?`).all(...params, ps, offset);
+    return {
+        items: rows.map(r => hydrateAccountRow(r, 'dealers', [])),
+        total,
+        page: safePage,
+        pageSize: ps,
+        totalPages
+    };
+};
+
+const queryAdminUsers = ({ search = '', dealerId = 'ALL', status = 'ALL', sortKey = 'name', sortDir = 'asc', page = 1, pageSize = 10 } = {}) => {
+    if (!db) return { items: [], total: 0, page: 1, pageSize: 10, totalPages: 1 };
+    const { page: p, pageSize: ps } = parsePagination(page, pageSize, 10, 100);
+    const cond = [];
+    const params = [];
+    const dFilter = String(dealerId || 'ALL').trim();
+    if (dFilter && dFilter.toUpperCase() !== 'ALL') {
+        cond.push('LOWER(dealerId) = LOWER(?)');
+        params.push(dFilter);
+    }
+    const q = String(search || '').trim().toLowerCase();
+    if (q) {
+        const like = `%${q}%`;
+        cond.push('(LOWER(id) LIKE ? OR LOWER(name) LIKE ? OR LOWER(dealerId) LIKE ? OR LOWER(area) LIKE ? OR LOWER(contact) LIKE ?)');
+        params.push(like, like, like, like, like);
+    }
+    const st = String(status || 'ALL').toUpperCase();
+    if (st === 'ACTIVE') cond.push('COALESCE(isRestricted, 0) = 0');
+    else if (st === 'RESTRICTED') cond.push('COALESCE(isRestricted, 0) = 1');
+
+    const whereClause = cond.length > 0 ? `WHERE ${cond.join(' AND ')}` : '';
+    const total = Number(db.prepare(`SELECT COUNT(*) as c FROM users ${whereClause}`).get(...params)?.c) || 0;
+    const totalPages = Math.max(1, Math.ceil(total / ps));
+    const safePage = Math.min(p, totalPages);
+    const offset = (safePage - 1) * ps;
+
+    const orderBy = buildOrderClause(sortKey, sortDir, {
+        name: 'LOWER(name)',
+        wallet: 'wallet',
+        comm: 'commissionRate',
+        dealer: 'LOWER(dealerId)',
+        twoDigit: "CAST(COALESCE(json_extract(prizeRates, '$.twoDigit'), 900) AS REAL)"
+    }, 'LOWER(name) ASC');
+
+    const rows = db.prepare(`SELECT * FROM users ${whereClause} ORDER BY ${orderBy}, rowid ASC LIMIT ? OFFSET ?`).all(...params, ps, offset);
+    return {
+        items: rows.map(r => hydrateAccountRow(r, 'users', [])),
+        total,
+        page: safePage,
+        pageSize: ps,
+        totalPages
+    };
+};
+
+const queryDealerUsers = (dealerId, { search = '', status = 'ALL', sortKey = 'name', sortDir = 'asc', page = 1, pageSize = 10 } = {}) => {
+    if (!db) return { items: [], total: 0, page: 1, pageSize: 10, totalPages: 1 };
+    const { page: p, pageSize: ps } = parsePagination(page, pageSize, 10, 100);
+    const cond = ['LOWER(dealerId) = LOWER(?)'];
+    const params = [dealerId];
+    const q = String(search || '').trim().toLowerCase();
+    if (q) {
+        const like = `%${q}%`;
+        cond.push('(LOWER(id) LIKE ? OR LOWER(name) LIKE ? OR LOWER(area) LIKE ? OR LOWER(contact) LIKE ?)');
+        params.push(like, like, like, like);
+    }
+    const st = String(status || 'ALL').toUpperCase();
+    if (st === 'ACTIVE') cond.push('COALESCE(isRestricted, 0) = 0');
+    else if (st === 'RESTRICTED') cond.push('COALESCE(isRestricted, 0) = 1');
+
+    const whereClause = `WHERE ${cond.join(' AND ')}`;
+    const total = Number(db.prepare(`SELECT COUNT(*) as c FROM users ${whereClause}`).get(...params)?.c) || 0;
+    const totalPages = Math.max(1, Math.ceil(total / ps));
+    const safePage = Math.min(p, totalPages);
+    const offset = (safePage - 1) * ps;
+
+    const orderBy = buildOrderClause(sortKey, sortDir, {
+        name: 'LOWER(name)',
+        id: 'LOWER(id)',
+        wallet: 'wallet',
+        comm: 'commissionRate',
+        twoDigit: "CAST(COALESCE(json_extract(prizeRates, '$.twoDigit'), 900) AS REAL)"
+    }, 'LOWER(name) ASC');
+
+    const rows = db.prepare(`SELECT * FROM users ${whereClause} ORDER BY ${orderBy}, rowid ASC LIMIT ? OFFSET ?`).all(...params, ps, offset);
+    return {
+        items: rows.map(r => hydrateAccountRow(r, 'users', [])),
+        total,
+        page: safePage,
+        pageSize: ps,
+        totalPages
+    };
+};
+
+const queryBetsPaginated = ({
+    role = 'ADMIN',
+    accountId = '',
+    gameId = 'ALL',
+    dealerId = 'ALL',
+    userId = 'ALL',
+    subGameType = 'ALL',
+    search = '',
+    date,
+    fromDate,
+    toDate,
+    startIso,
+    endIso,
+    sortKey = 'date',
+    sortDir = 'desc',
+    page = 1,
+    pageSize = 20
+} = {}) => {
+    if (!db) return { items: [], total: 0, page: 1, pageSize: 20, totalPages: 1, totals: { totalStake: 0, totalDealerComm: 0, totalUserComm: 0 } };
+    const { page: p, pageSize: ps } = parsePagination(page, pageSize, 20, 100);
+    const range = resolveDateFilter({ date, fromDate, toDate, startIso, endIso });
+
+    const cond = [];
+    const params = [];
+
+    if (range.isArchiveQuery) {
+        cond.push('b.timestamp >= ? AND b.timestamp <= ?');
+        params.push(range.startIso, range.endIso);
+    } else {
+        cond.push('b.cycleKey = ?');
+        params.push(range.cycleKey);
+    }
+
+    const upperRole = String(role || 'ADMIN').toUpperCase();
+    if (upperRole === 'DEALER') {
+        cond.push('LOWER(b.dealerId) = LOWER(?)');
+        params.push(accountId);
+    } else if (upperRole === 'USER') {
+        cond.push('LOWER(b.userId) = LOWER(?)');
+        params.push(accountId);
+    }
+
+    if (gameId && String(gameId).toUpperCase() !== 'ALL') {
+        cond.push('b.gameId = ?');
+        params.push(gameId);
+    }
+    if (upperRole === 'ADMIN' && dealerId && String(dealerId).toUpperCase() !== 'ALL') {
+        cond.push('LOWER(b.dealerId) = LOWER(?)');
+        params.push(dealerId);
+    }
+    if (upperRole !== 'USER' && userId && String(userId).toUpperCase() !== 'ALL') {
+        cond.push('LOWER(b.userId) = LOWER(?)');
+        params.push(userId);
+    }
+    if (subGameType && String(subGameType).toUpperCase() !== 'ALL') {
+        cond.push('b.subGameType = ?');
+        params.push(subGameType);
+    }
+
+    const q = String(search || '').trim().toLowerCase();
+    if (q) {
+        const like = `%${q}%`;
+        cond.push(`(
+            LOWER(b.id) LIKE ? OR
+            LOWER(b.userId) LIKE ? OR
+            LOWER(b.dealerId) LIKE ? OR
+            LOWER(b.subGameType) LIKE ? OR
+            LOWER(b.numbers) LIKE ? OR
+            LOWER(COALESCE(u.name, '')) LIKE ? OR
+            LOWER(COALESCE(d.name, '')) LIKE ? OR
+            LOWER(COALESCE(g.name, '')) LIKE ?
+        )`);
+        params.push(like, like, like, like, like, like, like, like);
+    }
+
+    const whereClause = cond.length > 0 ? `WHERE ${cond.join(' AND ')}` : '';
+    const fromClause = `
+        FROM bets b
+        LEFT JOIN users u ON LOWER(u.id) = LOWER(b.userId)
+        LEFT JOIN dealers d ON LOWER(d.id) = LOWER(b.dealerId)
+        LEFT JOIN games g ON g.id = b.gameId
+    `;
+
+    const aggRow = db.prepare(`
+        SELECT COUNT(*) as total,
+               COALESCE(SUM(b.totalAmount), 0) as totalStake,
+               COALESCE(SUM(b.dealerCommission), 0) as totalDealerComm,
+               COALESCE(SUM(b.userCommission), 0) as totalUserComm
+        ${fromClause} ${whereClause}
+    `).get(...params);
+
+    const total = Number(aggRow?.total) || 0;
+    const totalPages = Math.max(1, Math.ceil(total / ps));
+    const safePage = Math.min(p, totalPages);
+    const offset = (safePage - 1) * ps;
+
+    const orderBy = buildOrderClause(sortKey, sortDir, {
+        date: 'b.timestamp',
+        stake: 'b.totalAmount',
+        user: 'COALESCE(LOWER(u.name), LOWER(b.userId))',
+        dealer: 'COALESCE(LOWER(d.name), LOWER(b.dealerId))',
+        game: 'COALESCE(LOWER(g.name), LOWER(b.gameId))',
+        type: 'b.subGameType'
+    }, 'b.timestamp DESC');
+
+    const rows = db.prepare(`
+        SELECT b.*, u.name as userName, d.name as dealerName, g.name as gameName
+        ${fromClause} ${whereClause}
+        ORDER BY ${orderBy}, b.rowid DESC
+        LIMIT ? OFFSET ?
+    `).all(...params, ps, offset);
+
+    const betIds = rows.map(r => r.id);
+    const payoutByBetId = new Map();
+    if (betIds.length > 0) {
+        const ph = betIds.map(() => '?').join(',');
+        db.prepare(`SELECT betId, payoutAmount FROM payout_records WHERE betId IN (${ph})`).all(...betIds)
+            .forEach(pr => payoutByBetId.set(pr.betId, Number(pr.payoutAmount) || 0));
+    }
+
+    const cycleKeys = Array.from(new Set(rows.map(r => r.cycleKey).filter(Boolean)));
+    const settlementByGameCycle = new Map();
+    if (cycleKeys.length > 0) {
+        const cph = cycleKeys.map(() => '?').join(',');
+        db.prepare(`SELECT gameId, cycleKey, status, winningNumber FROM game_settlements WHERE cycleKey IN (${cph})`).all(...cycleKeys)
+            .forEach(s => settlementByGameCycle.set(`${s.gameId}|${s.cycleKey}`, s));
+    }
+
+    const items = rows.map(r => {
+        let parsedNums = [];
+        try { parsedNums = typeof r.numbers === 'string' ? JSON.parse(r.numbers) : (r.numbers || []); } catch (e) {}
+        const settlement = r.cycleKey ? settlementByGameCycle.get(`${r.gameId}|${r.cycleKey}`) : null;
+        return {
+            ...r,
+            numbers: parsedNums,
+            payout: payoutByBetId.get(r.id) || 0,
+            isRefunded: settlement ? settlement.status === 'NO_RESULT_REFUNDED' : false,
+            settlementStatus: settlement?.status || undefined,
+            settlementWinningNumber: settlement?.winningNumber || undefined
+        };
+    });
+
+    return {
+        items,
+        total,
+        page: safePage,
+        pageSize: ps,
+        totalPages,
+        totals: {
+            totalStake: Math.round((Number(aggRow?.totalStake) || 0) * 100) / 100,
+            totalDealerComm: Math.round((Number(aggRow?.totalDealerComm) || 0) * 100) / 100,
+            totalUserComm: Math.round((Number(aggRow?.totalUserComm) || 0) * 100) / 100
+        }
+    };
+};
+
+const getNumberExposureAlerts = ({ dealerId = null, gameId = null } = {}) => {
+    if (!db) {
+        return {
+            summary: { criticalCount: 0, warningCount: 0, totalOpenStake: 0, openMarketsCount: 0, highestExposureGame: null },
+            alerts: [],
+            topExposures: [],
+            personalCapAlerts: []
+        };
+    }
+    const { activeCycleKey } = getActiveCycleWindow();
+    const games = db.prepare('SELECT * FROM games WHERE COALESCE(isVisible, 1) = 1').all();
+    const openOrPendingGames = games.filter(g => !g.payoutsApproved && g.drawStatus !== 'NO_RESULT_REFUNDED' && (!gameId || g.id === gameId));
+    const gameMap = new Map(openOrPendingGames.map(g => [g.id, g]));
+
+    const globalLimits = db.prepare('SELECT * FROM number_limits').all();
+    const globalLimitMap = new Map();
+    globalLimits.forEach(l => globalLimitMap.set(`${l.gameType}_${l.numberValue}`, Number(l.limitAmount) || 0));
+
+    const userRows = dealerId
+        ? db.prepare('SELECT id, name, dealerId, prizeRates, betLimits FROM users WHERE LOWER(dealerId) = LOWER(?)').all(dealerId)
+        : db.prepare('SELECT id, name, dealerId, prizeRates, betLimits FROM users').all();
+    const userMap = new Map();
+    userRows.forEach(u => {
+        let pr = DEFAULT_PRIZE_RATES;
+        let bl = { oneDigit: 1000, twoDigit: 5000, perDraw: 20000 };
+        try { if (u.prizeRates) pr = typeof u.prizeRates === 'string' ? JSON.parse(u.prizeRates) : u.prizeRates; } catch (e) {}
+        try { if (u.betLimits) bl = typeof u.betLimits === 'string' ? JSON.parse(u.betLimits) : u.betLimits; } catch (e) {}
+        userMap.set(String(u.id).toLowerCase(), { id: u.id, name: u.name, dealerId: u.dealerId, prizeRates: pr, betLimits: bl });
+    });
+
+    const betCond = ['cycleKey = ?'];
+    const betParams = [activeCycleKey];
+    if (gameId) {
+        betCond.push('gameId = ?');
+        betParams.push(gameId);
+    }
+    if (dealerId) {
+        betCond.push('LOWER(dealerId) = LOWER(?)');
+        betParams.push(dealerId);
+    }
+    const bets = db.prepare(`SELECT * FROM bets WHERE ${betCond.join(' AND ')}`).all(...betParams);
+
+    const gameStats = new Map();
+    const posMap = new Map();
+    const userGameDrawTotals = new Map();
+    const userGameNumberTotals = new Map();
+    let totalOpenStake = 0;
+
+    bets.forEach(b => {
+        const game = gameMap.get(b.gameId);
+        if (!game) return;
+        let nums = [];
+        try { nums = typeof b.numbers === 'string' ? JSON.parse(b.numbers) : (b.numbers || []); } catch (e) {}
+        const amtPerNum = Number(b.amountPerNumber) || 0;
+        const betTotal = Number(b.totalAmount) || 0;
+        const dealerComm = Number(b.dealerCommission) || 0;
+        totalOpenStake += betTotal;
+
+        const gStat = gameStats.get(game.id) || { gameId: game.id, gameName: game.name, grossPool: 0, netPool: 0, winnerPool90: 0 };
+        gStat.grossPool += betTotal;
+        gStat.netPool += Math.max(0, betTotal - dealerComm);
+        gStat.winnerPool90 = Math.round(gStat.netPool * 0.90 * 100) / 100;
+        gameStats.set(game.id, gStat);
+
+        const uInfo = userMap.get(String(b.userId || '').toLowerCase());
+        const mult = getEffectiveMultiplier(b.subGameType, uInfo?.prizeRates);
+        const limitType = b.subGameType === '1 Digit Open' ? '1-open' : b.subGameType === '1 Digit Close' ? '1-close' : '2-digit';
+
+        const ugKey = `${game.id}__${String(b.userId).toLowerCase()}`;
+        userGameDrawTotals.set(ugKey, (userGameDrawTotals.get(ugKey) || 0) + betTotal);
+
+        nums.forEach(n => {
+            const pKey = `${game.id}__${b.subGameType}__${n}`;
+            const cur = posMap.get(pKey) || {
+                gameId: game.id,
+                gameName: game.name,
+                subGameType: b.subGameType,
+                limitType,
+                number: n,
+                currentStake: 0,
+                potentialPayout: 0,
+                betsCount: 0,
+                usersSet: new Set()
+            };
+            cur.currentStake += amtPerNum;
+            cur.potentialPayout += amtPerNum * mult;
+            cur.betsCount += 1;
+            cur.usersSet.add(String(b.userId));
+            posMap.set(pKey, cur);
+
+            const ugnKey = `${ugKey}__${limitType}__${n}`;
+            userGameNumberTotals.set(ugnKey, (userGameNumberTotals.get(ugnKey) || 0) + amtPerNum);
+        });
+    });
+
+    const exposures = [];
+    posMap.forEach(pos => {
+        const gStat = gameStats.get(pos.gameId) || { grossPool: 0, netPool: 0, winnerPool90: 0 };
+        const globalLimit = globalLimitMap.get(`${pos.limitType}_${pos.number}`) || 0;
+        const stake = Math.round(pos.currentStake * 100) / 100;
+        const payout = Math.round(pos.potentialPayout * 100) / 100;
+        const pool90 = Math.round(gStat.winnerPool90 * 100) / 100;
+        const utilizationPct = globalLimit > 0 ? Math.round((stake / globalLimit) * 1000) / 10 : null;
+        const poolCoveragePct = pool90 > 0 ? Math.round((payout / pool90) * 1000) / 10 : 0;
+        const overPool = pool90 > 0 ? Math.max(0, Math.round((payout - pool90) * 100) / 100) : 0;
+
+        let severity = 'INFO';
+        const reasons = [];
+        if (globalLimit > 0 && utilizationPct >= 90) {
+            severity = 'CRITICAL';
+            reasons.push(`Global limit ${utilizationPct}% filled`);
+        } else if (globalLimit > 0 && utilizationPct >= 75) {
+            severity = 'WARNING';
+            reasons.push(`Global limit ${utilizationPct}% filled`);
+        }
+        if (pool90 > 0 && payout > pool90 * 1.15) {
+            severity = 'CRITICAL';
+            reasons.push(`Payout exceeds 90% pool by PKR ${overPool.toLocaleString()}`);
+        } else if (pool90 > 0 && payout > pool90 * 0.85) {
+            if (severity !== 'CRITICAL') severity = 'WARNING';
+            reasons.push(`${poolCoveragePct}% of 90% game pool`);
+        }
+
+        exposures.push({
+            gameId: pos.gameId,
+            gameName: pos.gameName,
+            subGameType: pos.subGameType,
+            limitType: pos.limitType,
+            number: pos.number,
+            currentStake: stake,
+            potentialPayout: payout,
+            globalLimit,
+            utilizationPct,
+            winnerPool90: pool90,
+            poolCoveragePct,
+            overPool,
+            uniqueUsers: pos.usersSet.size,
+            severity,
+            reason: reasons.join(' · ') || 'Top active stake'
+        });
+    });
+
+    const personalCapAlerts = [];
+    userGameDrawTotals.forEach((total, key) => {
+        const [gId, uIdLower] = key.split('__');
+        const uInfo = userMap.get(uIdLower);
+        const g = gameMap.get(gId);
+        if (!uInfo || !g) return;
+        const perDrawLimit = Number(uInfo.betLimits?.perDraw) || 0;
+        if (perDrawLimit > 0) {
+            const pct = Math.round((total / perDrawLimit) * 1000) / 10;
+            if (pct >= 80) {
+                personalCapAlerts.push({
+                    userId: uInfo.id,
+                    userName: uInfo.name,
+                    dealerId: uInfo.dealerId,
+                    gameId: g.id,
+                    gameName: g.name,
+                    scope: 'PER_DRAW',
+                    number: null,
+                    usedAmount: Math.round(total * 100) / 100,
+                    limitAmount: perDrawLimit,
+                    utilizationPct: pct,
+                    severity: pct >= 95 ? 'CRITICAL' : 'WARNING'
+                });
+            }
+        }
+    });
+
+    const sevRank = { CRITICAL: 3, WARNING: 2, INFO: 1 };
+    const alerts = exposures
+        .filter(e => e.severity === 'CRITICAL' || e.severity === 'WARNING')
+        .sort((a, b) => (sevRank[b.severity] - sevRank[a.severity]) || (b.overPool - a.overPool) || (b.potentialPayout - a.potentialPayout))
+        .slice(0, 40);
+
+    const topExposures = [...exposures]
+        .sort((a, b) => (b.potentialPayout - a.potentialPayout) || (b.currentStake - a.currentStake))
+        .slice(0, 30);
+
+    const criticalCount = alerts.filter(a => a.severity === 'CRITICAL').length + personalCapAlerts.filter(a => a.severity === 'CRITICAL').length;
+    const warningCount = alerts.filter(a => a.severity === 'WARNING').length + personalCapAlerts.filter(a => a.severity === 'WARNING').length;
+    const highest = topExposures[0] || null;
+
+    return {
+        summary: {
+            criticalCount,
+            warningCount,
+            totalOpenStake: Math.round(totalOpenStake * 100) / 100,
+            openMarketsCount: openOrPendingGames.length,
+            highestExposureGame: highest ? `${highest.gameName} #${highest.number}` : null
+        },
+        alerts,
+        topExposures,
+        personalCapAlerts: personalCapAlerts.sort((a, b) => b.utilizationPct - a.utilizationPct).slice(0, 20)
+    };
+};
 
 const findBetsByDealerId = (id, filter = {}) => {
     const range = resolveDateFilter(filter);
@@ -3929,6 +4464,11 @@ module.exports = {
     createDealer,
     updateDealer,
     findUsersByDealerId,
+    queryAdminDealers,
+    queryAdminUsers,
+    queryDealerUsers,
+    queryBetsPaginated,
+    getNumberExposureAlerts,
     findUserByDealer,
     findBetsByUserId,
     createUser,

@@ -165,8 +165,8 @@ app.get('/api/admin/data', authMiddleware, (req, res) => {
     database.ensureCurrentMarketCycle();
     res.json({
         account: database.findAccountById(req.user.id, 'admins'),
-        dealers: database.getAllFromTable('dealers', true),
-        users: database.getAllFromTable('users', true),
+        dealers: database.getAllFromTable('dealers', false),
+        users: database.getAllFromTable('users', false),
         bets: database.getAllFromTable('bets'),
         limits: database.getAllNumberLimits(),
         cycleWindow: database.getActiveCycleWindow(),
@@ -179,7 +179,7 @@ app.get('/api/dealer/data', authMiddleware, (req, res) => {
     database.ensureCurrentMarketCycle();
     res.json({
         account: database.findAccountById(req.user.id, 'dealers'),
-        users: database.findUsersByDealerId(req.user.id),
+        users: database.findUsersByDealerId(req.user.id, { includeLedger: false }),
         bets: database.findBetsByDealerId(req.user.id),
         cycleWindow: database.getActiveCycleWindow(),
         userRequests: database.getUserChangeRequests({ dealerId: req.user.id })
@@ -267,6 +267,55 @@ app.get('/api/admin/bets', authMiddleware, (req, res) => {
     try {
         const bets = database.getBetsByDate(req.query);
         res.json({ bets, date: req.query.date || null });
+    } catch (e) { res.status(e.status || 400).json({ message: e.message }); }
+});
+
+app.get('/api/admin/dealers', authMiddleware, (req, res) => {
+    if (req.user.role !== 'ADMIN') return res.status(403).end();
+    try {
+        res.json(database.queryAdminDealers(req.query));
+    } catch (e) { res.status(e.status || 400).json({ message: e.message }); }
+});
+
+app.get('/api/admin/users', authMiddleware, (req, res) => {
+    if (req.user.role !== 'ADMIN') return res.status(403).end();
+    try {
+        res.json(database.queryAdminUsers(req.query));
+    } catch (e) { res.status(e.status || 400).json({ message: e.message }); }
+});
+
+app.get('/api/admin/bets/query', authMiddleware, (req, res) => {
+    if (req.user.role !== 'ADMIN') return res.status(403).end();
+    try {
+        res.json(database.queryBetsPaginated({ ...req.query, role: 'ADMIN' }));
+    } catch (e) { res.status(e.status || 400).json({ message: e.message }); }
+});
+
+app.get('/api/admin/exposure', authMiddleware, (req, res) => {
+    if (req.user.role !== 'ADMIN') return res.status(403).end();
+    try {
+        res.json(database.getNumberExposureAlerts({ gameId: req.query.gameId || null }));
+    } catch (e) { res.status(e.status || 400).json({ message: e.message }); }
+});
+
+app.get('/api/dealer/users', authMiddleware, (req, res) => {
+    if (req.user.role !== 'DEALER') return res.status(403).end();
+    try {
+        res.json(database.queryDealerUsers(req.user.id, req.query));
+    } catch (e) { res.status(e.status || 400).json({ message: e.message }); }
+});
+
+app.get('/api/dealer/bets/query', authMiddleware, (req, res) => {
+    if (req.user.role !== 'DEALER') return res.status(403).end();
+    try {
+        res.json(database.queryBetsPaginated({ ...req.query, role: 'DEALER', accountId: req.user.id }));
+    } catch (e) { res.status(e.status || 400).json({ message: e.message }); }
+});
+
+app.get('/api/dealer/exposure', authMiddleware, (req, res) => {
+    if (req.user.role !== 'DEALER') return res.status(403).end();
+    try {
+        res.json(database.getNumberExposureAlerts({ dealerId: req.user.id, gameId: req.query.gameId || null }));
     } catch (e) { res.status(e.status || 400).json({ message: e.message }); }
 });
 

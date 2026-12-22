@@ -94,26 +94,46 @@ const LedgerTable: React.FC<{
 }> = ({ entries, fetchArchive, resetKey }) => {
     const [dateRange, setDateRange] = useState<DateRangeFilter>(EMPTY_DATE_RANGE);
     const [archiveEntries, setArchiveEntries] = useState<LedgerEntry[] | null>(null);
+    const [cycleEntries, setCycleEntries] = useState<LedgerEntry[] | null>(null);
     const [isLoadingArchive, setIsLoadingArchive] = useState(false);
     const [sort, setSort] = useState<SortState<LedgerSortKey>>({ key: 'date', direction: 'desc' });
 
     const isDateFiltered = hasDateRange(dateRange);
     const dateRangeLabel = formatDateRangeLabel(dateRange);
+    const hasInlineEntries = Array.isArray(entries) && entries.length > 0;
 
     useEffect(() => {
         setDateRange(EMPTY_DATE_RANGE);
         setArchiveEntries(null);
+        setCycleEntries(null);
         setIsLoadingArchive(false);
     }, [resetKey]);
 
     useEffect(() => {
         let cancelled = false;
-        if (!isDateFiltered || !fetchArchive) {
+        if (!fetchArchive) return;
+        if (!isDateFiltered) {
             setArchiveEntries(null);
-            setIsLoadingArchive(false);
-            return;
+            if (hasInlineEntries) {
+                setCycleEntries(null);
+                setIsLoadingArchive(false);
+                return;
+            }
+            const loadCurrent = async () => {
+                setIsLoadingArchive(true);
+                try {
+                    const list = await fetchArchive('');
+                    if (!cancelled) setCycleEntries(list);
+                } catch (e) {
+                    if (!cancelled) setCycleEntries([]);
+                } finally {
+                    if (!cancelled) setIsLoadingArchive(false);
+                }
+            };
+            loadCurrent();
+            return () => { cancelled = true; };
         }
-        const load = async () => {
+        const loadArchive = async () => {
             setIsLoadingArchive(true);
             try {
                 const list = await fetchArchive(buildDateRangeQuery(dateRange));
@@ -124,13 +144,15 @@ const LedgerTable: React.FC<{
                 if (!cancelled) setIsLoadingArchive(false);
             }
         };
-        load();
+        loadArchive();
         return () => { cancelled = true; };
-    }, [dateRange, isDateFiltered, fetchArchive]);
+    }, [dateRange, isDateFiltered, fetchArchive, hasInlineEntries, resetKey]);
 
     const rawEntries = useMemo(() => {
-        return isDateFiltered ? (archiveEntries || []) : (Array.isArray(entries) ? entries : []);
-    }, [isDateFiltered, archiveEntries, entries]);
+        if (isDateFiltered) return archiveEntries || [];
+        if (hasInlineEntries) return entries;
+        return cycleEntries || [];
+    }, [isDateFiltered, archiveEntries, hasInlineEntries, entries, cycleEntries]);
 
     const ledgerSummary = useMemo(() => {
         let totalDebit = 0;
@@ -616,6 +638,19 @@ const DealerPanel: React.FC<DealerPanelProps> = ({
   const [searchQuery, setSearchQuery] = useState('');
   const [userSort, setUserSort] = useState<SortState<DealerUserSortKey>>({ key: 'name', direction: 'asc' });
   const [usersPage, setUsersPage] = useState(1);
+  const [serverUsersState, setServerUsersState] = useState<{
+      items: User[];
+      total: number;
+      page: number;
+      totalPages: number;
+      loading: boolean;
+  } | null>(null);
+  const [exposureSummary, setExposureSummary] = useState<{
+      criticalCount: number;
+      warningCount: number;
+      totalOpenStake: number;
+      highestExposureGame: string | null;
+  } | null>(null);
   const [requestFilter, setRequestFilter] = useState<'ALL' | 'PENDING' | 'APPROVED' | 'REJECTED' | 'CANCELLED'>('ALL');
   const [requestSort, setRequestSort] = useState<SortState<DealerRequestSortKey>>({ key: 'date', direction: 'desc' });
   const [cancellingReqId, setCancellingReqId] = useState<string | null>(null);
@@ -663,16 +698,81 @@ const DealerPanel: React.FC<DealerPanelProps> = ({
   }, [safeUsers, searchQuery, userSort, userStatsById]);
 
   const USERS_PAGE_SIZE = 10;
+  const usesServerUserPaging = userSort.key !== 'played' && userSort.key !== 'won';
+
   useEffect(() => {
       setUsersPage(1);
   }, [searchQuery, userSort]);
 
-  const totalUserPages = Math.max(1, Math.ceil(dealerUsers.length / USERS_PAGE_SIZE));
+  useEffect(() => {
+      if (!isLoaded || activeTab !== 'users' || !usesServerUserPaging) return;
+      let cancelled = false;
+      const sortKeyMap: Record<string, string> = {
+          name: 'name',
+          id: 'id',
+          balance: 'wallet',
+          commission: 'comm',
+      };
+      const timer = setTimeout(async () => {
+          setServerUsersState(prev => prev ? { ...prev, loading: true } : { items: [], total: 0, page: usersPage, totalPages: 1, loading: true });
+          try {
+              const params = new URLSearchParams({
+                  search: searchQuery.trim(),
+                  sortKey: sortKeyMap[userSort.key] || 'name',
+                  sortDir: userSort.direction,
+                  page: String(usersPage),
+                  pageSize: String(USERS_PAGE_SIZE),
+              });
+              const res = await fetchWithAuth(`/api/dealer/users?${params.toString()}`);
+              if (!res.ok) throw new Error('Failed to fetch users');
+              const data = await res.json();
+              if (!cancelled && Array.isArray(data.items)) {
+                  setServerUsersState({
+                      items: data.items,
+                      total: Number(data.total) || 0,
+                      page: Number(data.page) || 1,
+                      totalPages: Number(data.totalPages) || 1,
+                      loading: false,
+                  });
+              }
+          } catch {
+              if (!cancelled) setServerUsersState(null);
+          }
+      }, searchQuery ? 180 : 0);
+      return () => { cancelled = true; clearTimeout(timer); };
+  }, [isLoaded, activeTab, usesServerUserPaging, searchQuery, userSort, usersPage, safeUsers, fetchWithAuth]);
+
+  useEffect(() => {
+      if (!isLoaded) return;
+      let cancelled = false;
+      const loadExposureSummary = async () => {
+          try {
+              const res = await fetchWithAuth('/api/dealer/exposure');
+              if (!res.ok) return;
+              const data = await res.json();
+              if (!cancelled && data?.summary) {
+                  setExposureSummary(data.summary);
+              }
+          } catch {
+              // ignore silent exposure summary polling errors
+          }
+      };
+      loadExposureSummary();
+      return () => { cancelled = true; };
+  }, [isLoaded, bets, fetchWithAuth]);
+
+  const totalUserCount = usesServerUserPaging && serverUsersState ? serverUsersState.total : dealerUsers.length;
+  const totalUserPages = usesServerUserPaging && serverUsersState
+      ? serverUsersState.totalPages
+      : Math.max(1, Math.ceil(dealerUsers.length / USERS_PAGE_SIZE));
   const safeUsersPage = Math.min(usersPage, totalUserPages);
   const paginatedDealerUsers = useMemo(() => {
+      if (usesServerUserPaging && serverUsersState && !serverUsersState.loading) {
+          return serverUsersState.items;
+      }
       const start = (safeUsersPage - 1) * USERS_PAGE_SIZE;
       return dealerUsers.slice(start, start + USERS_PAGE_SIZE);
-  }, [dealerUsers, safeUsersPage]);
+  }, [usesServerUserPaging, serverUsersState, dealerUsers, safeUsersPage]);
 
   const pendingRequestUserIds = useMemo(() => {
       const set = new Set<string>();
@@ -724,6 +824,30 @@ const DealerPanel: React.FC<DealerPanelProps> = ({
       {safeDealer.isRestricted && (
           <div className="mb-5 bg-red-950/70 border border-red-500/40 rounded-2xl p-4 text-xs font-bold text-red-200 flex items-center justify-between gap-3">
               <span>Account Restricted: Admin has temporarily disabled your dealer operations (deposits, withdrawals, user requests, and betting).</span>
+          </div>
+      )}
+      {exposureSummary && (exposureSummary.criticalCount > 0 || exposureSummary.warningCount > 0) && activeTab !== 'monitor' && (
+          <div className={`mb-5 rounded-2xl border p-3.5 sm:p-4 flex flex-wrap items-center justify-between gap-3 ${
+              exposureSummary.criticalCount > 0
+                  ? 'bg-red-950/50 border-red-500/35 text-red-100'
+                  : 'bg-amber-950/45 border-amber-500/35 text-amber-100'
+          }`}>
+              <div className="text-xs font-bold leading-snug tabular-nums">
+                  <span className={`uppercase tracking-wider mr-2 font-black ${exposureSummary.criticalCount > 0 ? 'text-red-400' : 'text-amber-400'}`}>
+                      {exposureSummary.criticalCount > 0 ? 'Exposure Critical' : 'Exposure Warning'}
+                  </span>
+                  <span>
+                      {exposureSummary.criticalCount} critical · {exposureSummary.warningCount} warning alert(s)
+                      {exposureSummary.highestExposureGame ? ` · Peak: ${exposureSummary.highestExposureGame}` : ''}
+                  </span>
+              </div>
+              <button
+                  type="button"
+                  onClick={() => setActiveTab('monitor')}
+                  className="min-h-[40px] px-4 py-2 rounded-xl bg-slate-900 hover:bg-slate-800 border border-white/15 text-white text-[10px] font-black uppercase tracking-widest shrink-0"
+              >
+                  Inspect Monitor
+              </button>
           </div>
       )}
       
@@ -799,7 +923,7 @@ const DealerPanel: React.FC<DealerPanelProps> = ({
            <div className="flex flex-col lg:flex-row justify-between items-stretch lg:items-center gap-3">
             <h3 className="text-lg sm:text-xl font-bold text-white flex items-center gap-2">
                 Managed Users
-                <span className="bg-slate-800 px-2 py-0.5 rounded text-xs text-emerald-400 font-mono tabular-nums">{dealerUsers.length}</span>
+                <span className="bg-slate-800 px-2 py-0.5 rounded text-xs text-emerald-400 font-mono tabular-nums">{totalUserCount}</span>
             </h3>
             <div className="flex flex-wrap items-center gap-2">
                 <div className="relative flex-grow sm:w-56">
@@ -840,7 +964,7 @@ const DealerPanel: React.FC<DealerPanelProps> = ({
             <div className="md:hidden divide-y divide-slate-800">
                 {!isLoaded ? (
                     <div className="p-10 text-center text-slate-500 font-bold animate-pulse text-xs uppercase tracking-widest">Synchronizing Encrypted Data...</div>
-                ) : dealerUsers.length === 0 ? (
+                ) : paginatedDealerUsers.length === 0 ? (
                     <div className="p-10 text-center text-slate-500 font-bold text-xs uppercase tracking-widest">No users found in your network.</div>
                 ) : paginatedDealerUsers.map(user => {
                     const uStats = userStatsById.get(String(user.id || '').toLowerCase()) || { played: 0, userComm: 0, dealerComm: 0, won: 0, betsCount: 0 };
@@ -933,7 +1057,7 @@ const DealerPanel: React.FC<DealerPanelProps> = ({
                     <tbody className="divide-y divide-slate-800">
                         {!isLoaded ? (
                             <tr><td colSpan={6} className="p-12 text-center text-slate-500 font-bold animate-pulse text-xs uppercase tracking-widest">Synchronizing Encrypted Data...</td></tr>
-                        ) : dealerUsers.length === 0 ? (
+                        ) : paginatedDealerUsers.length === 0 ? (
                             <tr><td colSpan={6} className="p-12 text-center text-slate-500 font-bold text-xs uppercase tracking-widest">No users found in your network.</td></tr>
                         ) : paginatedDealerUsers.map(user => {
                             const uStats = userStatsById.get(String(user.id || '').toLowerCase()) || { played: 0, userComm: 0, dealerComm: 0, won: 0, betsCount: 0 };
@@ -1000,7 +1124,7 @@ const DealerPanel: React.FC<DealerPanelProps> = ({
             </div>
             <Pagination
                 currentPage={safeUsersPage}
-                totalItems={dealerUsers.length}
+                totalItems={totalUserCount}
                 pageSize={USERS_PAGE_SIZE}
                 onPageChange={setUsersPage}
                 variant="dealer"
@@ -1538,9 +1662,37 @@ const DealerMonitorView: React.FC<{
     const [userPerfSort, setUserPerfSort] = useState<SortState<'won' | 'played' | 'name' | 'balance' | 'commRate' | 'userComm'>>({ key: 'won', direction: 'desc' });
     const [marketSort, setMarketSort] = useState<SortState<'name' | 'played' | 'won' | 'dealerComm' | 'bets'>>({ key: 'name', direction: 'asc' });
     const [betSort, setBetSort] = useState<SortState<'date' | 'stake' | 'payout' | 'user' | 'game'>>({ key: 'date', direction: 'desc' });
+    const [exposure, setExposure] = useState<{
+        summary: { criticalCount: number; warningCount: number; totalOpenStake: number; openMarketsCount: number; highestExposureGame: string | null };
+        alerts: any[];
+        topExposures: any[];
+        personalCapAlerts: any[];
+    } | null>(null);
+    const [loadingExposure, setLoadingExposure] = useState(false);
 
     const isDateFiltered = hasDateRange(dateRange);
     const dateRangeLabel = formatDateRangeLabel(dateRange);
+
+    useEffect(() => {
+        let cancelled = false;
+        const loadExposure = async () => {
+            setLoadingExposure(true);
+            try {
+                const selectedG = gameFilter !== 'ALL' ? (games || []).find(g => g.name === gameFilter) : null;
+                const url = selectedG ? `/api/dealer/exposure?gameId=${encodeURIComponent(selectedG.id)}` : '/api/dealer/exposure';
+                const res = await fetchWithAuth(url);
+                if (!res.ok) return;
+                const data = await res.json();
+                if (!cancelled) setExposure(data);
+            } catch {
+                // ignore transient network errors
+            } finally {
+                if (!cancelled) setLoadingExposure(false);
+            }
+        };
+        loadExposure();
+        return () => { cancelled = true; };
+    }, [bets, gameFilter, games, fetchWithAuth]);
 
     useEffect(() => {
         let cancelled = false;
@@ -1978,6 +2130,116 @@ const DealerMonitorView: React.FC<{
                     </div>
                 </div>
             </div>
+
+            {!isDateFiltered && (
+                <div className="bg-slate-800/40 rounded-2xl border border-slate-700 overflow-hidden">
+                    <div className="p-4 sm:p-5 border-b border-slate-700 flex flex-wrap items-center justify-between gap-2">
+                        <div>
+                            <h3 className="text-xs sm:text-sm font-black text-white uppercase tracking-widest">
+                                Live Number Exposure &amp; Limit Alerts
+                            </h3>
+                            <p className="text-[11px] font-mono text-slate-400 mt-0.5 tabular-nums">
+                                Open-draw numbers approaching global caps, 90% winner pool limits, or user per-draw limits
+                            </p>
+                        </div>
+                        <div className="flex flex-wrap items-center gap-3 text-[11px] font-mono tabular-nums">
+                            <span className="text-red-400 font-black uppercase">
+                                {exposure?.summary?.criticalCount ?? 0} Critical
+                            </span>
+                            <span className="text-amber-400 font-black uppercase">
+                                {exposure?.summary?.warningCount ?? 0} Warning
+                            </span>
+                            {loadingExposure && <span className="text-slate-400 animate-pulse">Refreshing...</span>}
+                        </div>
+                    </div>
+
+                    <div className="p-4 space-y-4">
+                        {(!exposure || (exposure.alerts.length === 0 && exposure.topExposures.length === 0 && exposure.personalCapAlerts.length === 0)) ? (
+                            <p className="text-xs text-slate-500 font-bold uppercase tracking-widest text-center py-4">
+                                No open-market number exposures recorded in the active cycle yet.
+                            </p>
+                        ) : (
+                            <>
+                                {exposure.alerts.length > 0 && (
+                                    <div className="space-y-2">
+                                        <p className="text-[10px] font-black text-amber-400 uppercase tracking-widest">Threshold Alerts ({exposure.alerts.length})</p>
+                                        <div className="grid grid-cols-1 md:grid-cols-2 lg:grid-cols-3 gap-2.5">
+                                            {exposure.alerts.slice(0, 9).map((a: any, idx: number) => (
+                                                <div key={`${a.gameId}-${a.subGameType}-${a.number}-${idx}`} className={`rounded-xl border p-3 font-mono tabular-nums ${
+                                                    a.severity === 'CRITICAL'
+                                                        ? 'bg-red-950/35 border-red-500/35'
+                                                        : 'bg-amber-950/30 border-amber-500/30'
+                                                }`}>
+                                                    <div className="flex items-center justify-between gap-2">
+                                                        <span className="text-white font-black text-sm">{a.gameName} #{a.number}</span>
+                                                        <span className={`text-[10px] font-black uppercase ${a.severity === 'CRITICAL' ? 'text-red-400' : 'text-amber-400'}`}>
+                                                            {a.severity}
+                                                        </span>
+                                                    </div>
+                                                    <p className="text-[10px] text-slate-400 mt-0.5">{a.subGameType} · {a.uniqueUsers} player(s)</p>
+                                                    <p className="text-xs text-slate-200 mt-1.5">
+                                                        Stake: <strong>PKR {Number(a.currentStake || 0).toLocaleString()}</strong>
+                                                        {a.globalLimit > 0 ? ` / ${Number(a.globalLimit).toLocaleString()} (${a.utilizationPct}%)` : ''}
+                                                    </p>
+                                                    <p className="text-[10px] text-slate-300 mt-0.5">{a.reason}</p>
+                                                </div>
+                                            ))}
+                                        </div>
+                                    </div>
+                                )}
+
+                                {exposure.personalCapAlerts.length > 0 && (
+                                    <div className="space-y-2">
+                                        <p className="text-[10px] font-black text-sky-400 uppercase tracking-widest">User Per-Draw Cap Usage &ge; 80% ({exposure.personalCapAlerts.length})</p>
+                                        <div className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-3 gap-2.5">
+                                            {exposure.personalCapAlerts.slice(0, 6).map((p: any, idx: number) => (
+                                                <div key={`${p.userId}-${p.gameId}-${idx}`} className="rounded-xl border border-slate-700 bg-slate-900/70 p-3 font-mono text-xs tabular-nums">
+                                                    <div className="flex items-center justify-between gap-2">
+                                                        <span className="text-white font-bold truncate">{p.userName} ({p.gameName})</span>
+                                                        <span className={`text-[10px] font-black ${p.severity === 'CRITICAL' ? 'text-red-400' : 'text-amber-400'}`}>{p.utilizationPct}%</span>
+                                                    </div>
+                                                    <p className="text-[11px] text-slate-300 mt-1">
+                                                        PKR {Number(p.usedAmount || 0).toLocaleString()} / {Number(p.limitAmount || 0).toLocaleString()}
+                                                    </p>
+                                                </div>
+                                            ))}
+                                        </div>
+                                    </div>
+                                )}
+
+                                {exposure.topExposures.length > 0 && (
+                                    <div className="overflow-x-auto">
+                                        <table className="w-full text-left min-w-[600px] font-mono text-xs tabular-nums">
+                                            <thead className="bg-slate-900/80 border-b border-slate-700">
+                                                <tr>
+                                                    <th className="p-2.5 text-[9px] font-black text-slate-400 uppercase tracking-widest">Market / #</th>
+                                                    <th className="p-2.5 text-[9px] font-black text-slate-400 uppercase tracking-widest">Mode</th>
+                                                    <th className="p-2.5 text-[9px] font-black text-slate-400 uppercase tracking-widest text-right">Client Stake</th>
+                                                    <th className="p-2.5 text-[9px] font-black text-slate-400 uppercase tracking-widest text-right">Est. Payout</th>
+                                                    <th className="p-2.5 text-[9px] font-black text-slate-400 uppercase tracking-widest text-right">Status</th>
+                                                </tr>
+                                            </thead>
+                                            <tbody className="divide-y divide-slate-800">
+                                                {exposure.topExposures.slice(0, 10).map((row: any, idx: number) => (
+                                                    <tr key={`${row.gameId}-${row.subGameType}-${row.number}-${idx}`} className="hover:bg-slate-700/20">
+                                                        <td className="p-2.5 font-bold text-white">{row.gameName} <span className="text-emerald-400">#{row.number}</span></td>
+                                                        <td className="p-2.5 text-slate-300">{row.subGameType}</td>
+                                                        <td className="p-2.5 text-right text-slate-200">PKR {Number(row.currentStake || 0).toLocaleString()}</td>
+                                                        <td className="p-2.5 text-right text-amber-400 font-bold">PKR {Number(row.potentialPayout || 0).toLocaleString()}</td>
+                                                        <td className={`p-2.5 text-right text-[10px] font-black uppercase ${
+                                                            row.severity === 'CRITICAL' ? 'text-red-400' : row.severity === 'WARNING' ? 'text-amber-400' : 'text-emerald-400'
+                                                        }`}>{row.severity}</td>
+                                                    </tr>
+                                                ))}
+                                            </tbody>
+                                        </table>
+                                    </div>
+                                )}
+                            </>
+                        )}
+                    </div>
+                </div>
+            )}
 
             <div className="bg-slate-800/40 rounded-2xl border border-slate-700 overflow-hidden">
                 <div className="p-4 sm:p-5 border-b border-slate-700 flex flex-wrap justify-between items-center gap-2">
@@ -2517,56 +2779,78 @@ const DealerUserLedgerView: React.FC<{
 
 const BetHistoryView: React.FC<{ bets: Bet[], games: Game[], users: User[], fetchWithAuth: (url: string, options?: RequestInit) => Promise<Response> }> = ({ bets, games, users, fetchWithAuth }) => {
     const [dateRange, setDateRange] = useState<DateRangeFilter>(EMPTY_DATE_RANGE);
-    const [archiveBets, setArchiveBets] = useState<Bet[] | null>(null);
-    const [isLoadingArchive, setIsLoadingArchive] = useState(false);
     const [searchTerm, setSearchTerm] = useState('');
     const [sort, setSort] = useState<SortState<'date' | 'stake' | 'payout' | 'user' | 'game'>>({ key: 'date', direction: 'desc' });
+    const [page, setPage] = useState(1);
+    const [queryResult, setQueryResult] = useState<{
+        items: any[];
+        total: number;
+        page: number;
+        totalPages: number;
+        loading: boolean;
+    }>({ items: [], total: 0, page: 1, totalPages: 1, loading: false });
 
+    const HISTORY_PAGE_SIZE = 20;
     const isDateFiltered = hasDateRange(dateRange);
     const dateRangeLabel = formatDateRangeLabel(dateRange);
+    const usesServerPaging = sort.key !== 'payout';
 
     useEffect(() => {
+        setPage(1);
+    }, [dateRange, searchTerm, sort]);
+
+    useEffect(() => {
+        if (!usesServerPaging) return;
         let cancelled = false;
-        if (!isDateFiltered) {
-            setArchiveBets(null);
-            setIsLoadingArchive(false);
-            return;
-        }
-        const load = async () => {
-            setIsLoadingArchive(true);
+        const sortKeyMap: Record<string, string> = {
+            date: 'date',
+            stake: 'stake',
+            user: 'user',
+            game: 'game',
+        };
+        const timer = setTimeout(async () => {
+            setQueryResult(prev => ({ ...prev, loading: true }));
             try {
-                const res = await fetchWithAuth(`/api/dealer/bets?${buildDateRangeQuery(dateRange)}`);
+                const params = new URLSearchParams(isDateFiltered ? buildDateRangeQuery(dateRange) : '');
+                if (searchTerm.trim()) params.set('search', searchTerm.trim());
+                params.set('sortKey', sortKeyMap[sort.key] || 'date');
+                params.set('sortDir', sort.direction);
+                params.set('page', String(page));
+                params.set('pageSize', String(HISTORY_PAGE_SIZE));
+                const res = await fetchWithAuth(`/api/dealer/bets/query?${params.toString()}`);
+                if (!res.ok) throw new Error('Query failed');
                 const data = await res.json();
                 if (!cancelled) {
-                    setArchiveBets((data.bets || []).map((b: any) => ({ ...b, timestamp: new Date(b.timestamp) })));
+                    setQueryResult({
+                        items: (data.items || []).map((b: any) => ({ ...b, timestamp: new Date(b.timestamp) })),
+                        total: Number(data.total) || 0,
+                        page: Number(data.page) || 1,
+                        totalPages: Number(data.totalPages) || 1,
+                        loading: false,
+                    });
                 }
-            } catch (e) {
-                if (!cancelled) setArchiveBets([]);
-            } finally {
-                if (!cancelled) setIsLoadingArchive(false);
+            } catch {
+                if (!cancelled) setQueryResult(prev => ({ ...prev, loading: false }));
             }
-        };
-        load();
-        return () => { cancelled = true; };
-    }, [dateRange, isDateFiltered, fetchWithAuth]);
+        }, searchTerm ? 200 : 0);
+        return () => { cancelled = true; clearTimeout(timer); };
+    }, [dateRange, isDateFiltered, searchTerm, sort, page, bets, usesServerPaging, fetchWithAuth]);
 
-    const filteredBets = useMemo(() => {
-        const source = isDateFiltered ? (archiveBets || []) : (Array.isArray(bets) ? bets : []);
+    const fallbackFilteredBets = useMemo(() => {
+        if (usesServerPaging) return [];
+        const source = Array.isArray(bets) ? bets : [];
         const q = searchTerm.trim().toLowerCase();
         const filtered = source.filter(bet => {
-            if (q) {
-                const user = users.find(u => u.id === bet.userId);
-                const game = games.find(g => g.id === bet.gameId);
-                return (
-                    (user?.name || '').toLowerCase().includes(q) ||
-                    (game?.name || '').toLowerCase().includes(q) ||
-                    (user?.id || '').toLowerCase().includes(q) ||
-                    (bet.numbers || []).some(n => n.toLowerCase().includes(q))
-                );
-            }
-            return true;
+            if (!q) return true;
+            const user = users.find(u => u.id === bet.userId);
+            const game = games.find(g => g.id === bet.gameId);
+            return (
+                (user?.name || '').toLowerCase().includes(q) ||
+                (game?.name || '').toLowerCase().includes(q) ||
+                (user?.id || '').toLowerCase().includes(q) ||
+                (bet.numbers || []).some(n => n.toLowerCase().includes(q))
+            );
         });
-
         return sortItems(filtered, sort, {
             date: (b) => b.timestamp ? new Date(b.timestamp).getTime() : 0,
             stake: (b) => Number(b.totalAmount) || 0,
@@ -2574,7 +2858,16 @@ const BetHistoryView: React.FC<{ bets: Bet[], games: Game[], users: User[], fetc
             user: (b) => users.find(u => u.id === b.userId)?.name || b.userId || '',
             game: (b) => games.find(g => g.id === b.gameId)?.name || '',
         });
-    }, [bets, archiveBets, isDateFiltered, games, users, searchTerm, sort]);
+    }, [usesServerPaging, bets, games, users, searchTerm, sort]);
+
+    const totalItems = usesServerPaging ? queryResult.total : fallbackFilteredBets.length;
+    const totalPages = usesServerPaging ? queryResult.totalPages : Math.max(1, Math.ceil(fallbackFilteredBets.length / HISTORY_PAGE_SIZE));
+    const safePage = Math.min(page, totalPages);
+    const displayedBets = useMemo(() => {
+        if (usesServerPaging) return queryResult.items;
+        const start = (safePage - 1) * HISTORY_PAGE_SIZE;
+        return fallbackFilteredBets.slice(start, start + HISTORY_PAGE_SIZE);
+    }, [usesServerPaging, queryResult.items, fallbackFilteredBets, safePage]);
 
     return (
         <div className="space-y-4">
@@ -2614,13 +2907,15 @@ const BetHistoryView: React.FC<{ bets: Bet[], games: Game[], users: User[], fetc
             <div className="bg-slate-800/40 rounded-2xl overflow-hidden border border-slate-700 shadow-2xl">
                 {/* Mobile Cards */}
                 <div className="md:hidden divide-y divide-slate-800 font-mono text-xs tabular-nums">
-                    {isLoadingArchive ? (
-                        <div className="p-10 text-center text-cyan-400 font-bold text-xs uppercase tracking-widest animate-pulse">Loading bets for {dateRangeLabel}...</div>
-                    ) : filteredBets.length === 0 ? (
+                    {queryResult.loading && displayedBets.length === 0 ? (
+                        <div className="p-10 text-center text-cyan-400 font-bold text-xs uppercase tracking-widest animate-pulse">Loading bets...</div>
+                    ) : displayedBets.length === 0 ? (
                         <div className="p-10 text-center text-slate-500 text-xs font-bold uppercase tracking-widest">{isDateFiltered ? `No bets recorded for ${dateRangeLabel}` : 'No bets in current daily cycle yet'}</div>
-                    ) : filteredBets.map(bet => {
+                    ) : displayedBets.map(bet => {
                         const player = users.find(u => u.id === bet.userId);
                         const game = games.find(g => g.id === bet.gameId);
+                        const playerName = player?.name || bet.userName || bet.userId || 'Unknown';
+                        const gameName = game?.name || bet.gameName || 'Game';
                         const isRef = Boolean(bet.isRefunded || bet.settlementStatus === 'NO_RESULT_REFUNDED' || (!bet.settlementStatus && !isDateFiltered && game?.drawStatus === 'NO_RESULT_REFUNDED'));
                         const payout = isRef ? 0 : (Number(bet.payout) || 0);
                         const isPending = !isRef && !bet.settlementStatus && (!game?.winningNumber || game.winningNumber.endsWith('_'));
@@ -2628,8 +2923,8 @@ const BetHistoryView: React.FC<{ bets: Bet[], games: Game[], users: User[], fetc
                             <div key={bet.id} className="p-3.5 space-y-2">
                                 <div className="flex items-start justify-between gap-2">
                                     <div>
-                                        <p className="font-sans text-xs font-bold text-white">{player?.name || 'Unknown'}</p>
-                                        <p className="text-[10px] text-sky-400 font-bold uppercase">{game?.name || 'Game'} · {bet.subGameType}</p>
+                                        <p className="font-sans text-xs font-bold text-white">{playerName}</p>
+                                        <p className="text-[10px] text-sky-400 font-bold uppercase">{gameName} · {bet.subGameType}</p>
                                     </div>
                                     <span className="text-[10px] text-slate-400 text-right">{new Date(bet.timestamp).toLocaleString()}</span>
                                 </div>
@@ -2639,7 +2934,7 @@ const BetHistoryView: React.FC<{ bets: Bet[], games: Game[], users: User[], fetc
                                 <div className="grid grid-cols-3 gap-2 text-[11px]">
                                     <div>
                                         <span className="block text-[9px] font-sans text-slate-500 uppercase">Stake</span>
-                                        <span className="text-white font-bold">PKR {bet.totalAmount.toLocaleString(undefined, { minimumFractionDigits: 2 })}</span>
+                                        <span className="text-white font-bold">PKR {Number(bet.totalAmount || 0).toLocaleString(undefined, { minimumFractionDigits: 2 })}</span>
                                     </div>
                                     <div className="text-center">
                                         <span className="block text-[9px] font-sans text-slate-500 uppercase">U. Comm</span>
@@ -2668,13 +2963,15 @@ const BetHistoryView: React.FC<{ bets: Bet[], games: Game[], users: User[], fetc
                             </tr>
                         </thead>
                         <tbody className="divide-y divide-slate-800">
-                            {isLoadingArchive ? (
-                                <tr><td colSpan={5} className="p-10 text-center text-cyan-400 font-bold text-xs uppercase tracking-widest animate-pulse">Loading bets for {dateRangeLabel}...</td></tr>
-                            ) : filteredBets.length === 0 ? (
+                            {queryResult.loading && displayedBets.length === 0 ? (
+                                <tr><td colSpan={5} className="p-10 text-center text-cyan-400 font-bold text-xs uppercase tracking-widest animate-pulse">Loading bets...</td></tr>
+                            ) : displayedBets.length === 0 ? (
                                 <tr><td colSpan={5} className="p-10 text-center text-slate-500 text-xs font-bold uppercase tracking-widest">{isDateFiltered ? `No bets recorded for ${dateRangeLabel}` : 'No bets in current daily cycle yet'}</td></tr>
-                            ) : filteredBets.map(bet => {
+                            ) : displayedBets.map(bet => {
                                 const player = users.find(u => u.id === bet.userId);
                                 const game = games.find(g => g.id === bet.gameId);
+                                const playerName = player?.name || bet.userName || bet.userId || 'Unknown';
+                                const gameName = game?.name || bet.gameName || 'Game';
                                 const isRef = Boolean(bet.isRefunded || bet.settlementStatus === 'NO_RESULT_REFUNDED' || (!bet.settlementStatus && !isDateFiltered && game?.drawStatus === 'NO_RESULT_REFUNDED'));
                                 const payout = isRef ? 0 : (Number(bet.payout) || 0);
                                 const isPending = !isRef && !bet.settlementStatus && (!game?.winningNumber || game.winningNumber.endsWith('_'));
@@ -2682,12 +2979,12 @@ const BetHistoryView: React.FC<{ bets: Bet[], games: Game[], users: User[], fetc
                                 <tr key={bet.id} className="hover:bg-slate-700/20">
                                     <td className="p-4 text-[10px] text-slate-400 whitespace-nowrap font-mono align-top">{new Date(bet.timestamp).toLocaleString()}</td>
                                     <td className="p-4 align-top">
-                                        <div className="text-xs font-bold text-white">{player?.name || 'Unknown'}</div>
+                                        <div className="text-xs font-bold text-white">{playerName}</div>
                                         <div className="text-[10px] text-sky-400 font-mono">{player ? `${player.commissionRate ?? 0}% comm` : bet.userId}</div>
                                     </td>
                                     <td className="p-4 align-top">
                                         <div className="flex items-center gap-2">
-                                            <span className="text-xs font-bold text-sky-400 uppercase">{game?.name || 'Game'}</span>
+                                            <span className="text-xs font-bold text-sky-400 uppercase">{gameName}</span>
                                             <span className="text-[10px] font-black text-slate-300 uppercase tracking-tighter">[{bet.subGameType}]</span>
                                         </div>
                                         <div className="text-[11px] text-slate-200 font-mono break-words whitespace-normal max-w-md leading-relaxed mt-1">
@@ -2695,7 +2992,7 @@ const BetHistoryView: React.FC<{ bets: Bet[], games: Game[], users: User[], fetc
                                         </div>
                                     </td>
                                     <td className="p-4 text-right font-mono align-top tabular-nums">
-                                        <div className="text-white text-xs font-bold">PKR {bet.totalAmount.toLocaleString(undefined, {minimumFractionDigits: 2})}</div>
+                                        <div className="text-white text-xs font-bold">PKR {Number(bet.totalAmount || 0).toLocaleString(undefined, {minimumFractionDigits: 2})}</div>
                                         {!isRef && Number(bet.userCommission) > 0 && (
                                             <div className="text-[10px] text-sky-400">U.Comm +{Number(bet.userCommission).toFixed(2)}</div>
                                         )}
@@ -2717,6 +3014,14 @@ const BetHistoryView: React.FC<{ bets: Bet[], games: Game[], users: User[], fetc
                         </tbody>
                     </table>
                 </div>
+                <Pagination
+                    currentPage={safePage}
+                    totalItems={totalItems}
+                    pageSize={HISTORY_PAGE_SIZE}
+                    onPageChange={setPage}
+                    variant="dealer"
+                    itemLabel="bets"
+                />
             </div>
         </div>
     );

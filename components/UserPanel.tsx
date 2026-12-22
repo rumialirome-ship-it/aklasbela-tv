@@ -323,14 +323,16 @@ const parseBetInputWithRs = (
 const BettingGameView: React.FC<{
     game: Game;
     user: User;
+    bets: Bet[];
     onClose: () => void;
     onPlaceBet: (details: any) => Promise<void>;
     apiError: string | null;
     clearApiError: () => void;
-}> = ({ game, user, onClose, onPlaceBet, apiError, clearApiError }) => {
+}> = ({ game, user, bets, onClose, onPlaceBet, apiError, clearApiError }) => {
     const [subGameType, setSubGameType] = useState<SubGameType>(SubGameType.TwoDigit);
     const [numbers, setNumbers] = useState<string>('');
     const [amount, setAmount] = useState<number | ''>('');
+    const [selectedDecade, setSelectedDecade] = useState<string>('');
     const [isProcessing, setIsProcessing] = useState(false);
     const [isConfirmModalOpen, setIsConfirmModalOpen] = useState(false);
     const [confirmedReceipt, setConfirmedReceipt] = useState<{
@@ -353,6 +355,7 @@ const BettingGameView: React.FC<{
         }
         setNumbers('');
         setAmount('');
+        setSelectedDecade('');
         setIsProcessing(false);
         setIsConfirmModalOpen(false);
         setConfirmedReceipt(null);
@@ -445,6 +448,98 @@ const BettingGameView: React.FC<{
             : subGameType === SubGameType.OneDigitClose
                 ? prizeRates.oneDigitClose
                 : prizeRates.twoDigit;
+    const effectiveWinMultiplier = activePrizeMultiplier / 10;
+
+    const estimatedMaxPayout = useMemo(() => {
+        if (parsedBet.groups.length === 0) return 0;
+        const stakeByNumber = new Map<string, number>();
+        for (const grp of parsedBet.groups) {
+            for (const num of grp.numbers) {
+                stakeByNumber.set(num, (stakeByNumber.get(num) || 0) + grp.amountPerNumber);
+            }
+        }
+        let maxSingleHitStake = 0;
+        stakeByNumber.forEach((v) => {
+            if (v > maxSingleHitStake) maxSingleHitStake = v;
+        });
+        return Math.round(maxSingleHitStake * effectiveWinMultiplier * 100) / 100;
+    }, [parsedBet.groups, effectiveWinMultiplier]);
+
+    const lastMatchingBet = useMemo(() => {
+        const list = Array.isArray(bets) ? bets : [];
+        const candidates = list
+            .filter(b =>
+                !b.isRefunded &&
+                b.settlementStatus !== 'NO_RESULT_REFUNDED' &&
+                b.gameId === game.id &&
+                Array.isArray(b.numbers) &&
+                b.numbers.length > 0 &&
+                availableModes.includes(b.subGameType)
+            )
+            .sort((a, b) => new Date(b.timestamp).getTime() - new Date(a.timestamp).getTime());
+        return candidates[0] || null;
+    }, [bets, game.id, availableModes]);
+
+    const applyQuickNumbers = (picked: string[]) => {
+        if (isClosed) return;
+        clearApiError();
+        if (subGameType === SubGameType.Bulk) {
+            const stakeVal = typeof amount === 'number' && amount > 0 ? amount : 50;
+            const line = `${picked.join(', ')} Rs ${stakeVal}`;
+            setNumbers(prev => (prev.trim() ? `${prev.trim()}\n${line}` : line));
+        } else if (subGameType === SubGameType.Combo) {
+            setNumbers(picked.join('').slice(0, 6));
+        } else {
+            setNumbers(picked.join(', '));
+        }
+    };
+
+    const handleReversePairs = () => {
+        if (isClosed) return;
+        clearApiError();
+        const rsIdx = numbers.search(/(?:^|[^a-zA-Z])r/i);
+        const rawPrefix = rsIdx >= 0 ? numbers.slice(0, rsIdx) : numbers;
+        const suffix = rsIdx >= 0 ? numbers.slice(rsIdx) : '';
+        const { valid } = extractTokensForMode(rawPrefix, SubGameType.TwoDigit);
+        if (valid.length === 0) return;
+        const expanded: string[] = [];
+        const seen = new Set<string>();
+        valid.forEach(pair => {
+            if (!seen.has(pair)) {
+                seen.add(pair);
+                expanded.push(pair);
+            }
+            const rev = pair[1] + pair[0];
+            if (!seen.has(rev)) {
+                seen.add(rev);
+                expanded.push(rev);
+            }
+        });
+        if (subGameType === SubGameType.Bulk) {
+            const stakeVal = typeof amount === 'number' && amount > 0 ? amount : 50;
+            setNumbers(`${expanded.join(', ')} Rs ${stakeVal}`);
+        } else {
+            setNumbers(suffix ? `${expanded.join(', ')} ${suffix}` : expanded.join(', '));
+        }
+    };
+
+    const handleRepeatLastBet = () => {
+        if (!lastMatchingBet || isClosed) return;
+        clearApiError();
+        const targetMode = availableModes.includes(lastMatchingBet.subGameType)
+            ? lastMatchingBet.subGameType
+            : availableModes[0];
+        setSubGameType(targetMode);
+        setSelectedDecade('');
+        const numsText = lastMatchingBet.numbers.join(', ');
+        if (targetMode === SubGameType.Bulk) {
+            setNumbers(`${numsText} Rs ${lastMatchingBet.amountPerNumber}`);
+            setAmount('');
+        } else {
+            setNumbers(numsText);
+            setAmount(lastMatchingBet.amountPerNumber);
+        }
+    };
 
     const handleOpenConfirmPopup = () => {
         if (!canSubmitTicket) return;
@@ -491,7 +586,7 @@ const BettingGameView: React.FC<{
     const balanceAfterBet = Math.round(((Number(user?.wallet) || 0) - parsedBet.totalStake + estimatedCommission) * 100) / 100;
 
     return (
-        <div className="max-w-3xl mx-auto px-3 sm:px-6 py-3 sm:py-5 animate-fade-in">
+        <div className="max-w-3xl mx-auto px-3 sm:px-6 pt-3 sm:pt-5 pb-24 md:pb-5 animate-fade-in">
             <div className="bg-slate-900 border border-white/10 rounded-2xl sm:rounded-3xl overflow-hidden shadow-2xl">
                 {/* Compact Header with Prominent Back Button & Live Game Timer */}
                 <div className="flex flex-wrap items-center justify-between gap-3 px-4 py-3.5 sm:px-6 sm:py-4 border-b border-white/10 bg-slate-950/60">
@@ -559,7 +654,7 @@ const BettingGameView: React.FC<{
                             <button
                                 key={type}
                                 type="button"
-                                onClick={() => { setSubGameType(type); setNumbers(''); clearApiError(); }}
+                                onClick={() => { setSubGameType(type); setNumbers(''); setSelectedDecade(''); clearApiError(); }}
                                 className={`flex-1 min-w-[68px] min-h-[44px] py-2 px-3 rounded-xl text-[10px] sm:text-xs font-black uppercase tracking-wider transition-all whitespace-nowrap shrink-0 ${
                                     subGameType === type ? 'bg-amber-500 text-slate-950 shadow-lg' : 'bg-transparent text-slate-400 hover:text-slate-200'
                                 }`}
@@ -567,6 +662,128 @@ const BettingGameView: React.FC<{
                                 {modeInfo[type].label}
                             </button>
                         ))}
+                    </div>
+
+                    {/* Quick-Pick Combos & Repeat Last Bet */}
+                    <div className={`flex flex-wrap items-center gap-2 ${isClosed ? 'opacity-50 pointer-events-none' : ''}`}>
+                        <button
+                            type="button"
+                            disabled={!lastMatchingBet || isClosed}
+                            onClick={handleRepeatLastBet}
+                            className="min-h-[44px] px-3 py-2 rounded-xl bg-sky-500/15 hover:bg-sky-500/25 disabled:bg-slate-950/60 disabled:text-slate-600 border border-sky-500/30 disabled:border-white/5 text-sky-300 text-[11px] font-black uppercase tracking-wider transition-colors cursor-pointer whitespace-nowrap"
+                        >
+                            Repeat Last Bet
+                        </button>
+
+                        {(subGameType === SubGameType.TwoDigit || subGameType === SubGameType.Bulk) && (
+                            <>
+                                <button
+                                    type="button"
+                                    onClick={() => applyQuickNumbers(['00', '11', '22', '33', '44', '55', '66', '77', '88', '99'])}
+                                    className="min-h-[44px] px-3 py-2 rounded-xl bg-white/5 hover:bg-amber-500/20 border border-white/10 text-slate-200 hover:text-amber-300 text-[11px] font-black uppercase tracking-wider transition-colors cursor-pointer whitespace-nowrap"
+                                >
+                                    Doubles
+                                </button>
+                                <button
+                                    type="button"
+                                    onClick={handleReversePairs}
+                                    disabled={!numbers.trim()}
+                                    className="min-h-[44px] px-3 py-2 rounded-xl bg-white/5 hover:bg-amber-500/20 disabled:opacity-40 border border-white/10 text-slate-200 hover:text-amber-300 text-[11px] font-black uppercase tracking-wider transition-colors cursor-pointer whitespace-nowrap"
+                                >
+                                    + Reverse
+                                </button>
+                                <button
+                                    type="button"
+                                    onClick={() => {
+                                        const pool = new Set<string>();
+                                        while (pool.size < 5) {
+                                            pool.add(String(Math.floor(Math.random() * 100)).padStart(2, '0'));
+                                        }
+                                        applyQuickNumbers(Array.from(pool).sort());
+                                    }}
+                                    className="min-h-[44px] px-3 py-2 rounded-xl bg-white/5 hover:bg-amber-500/20 border border-white/10 text-slate-200 hover:text-amber-300 text-[11px] font-black uppercase tracking-wider transition-colors cursor-pointer whitespace-nowrap"
+                                >
+                                    Lucky 5
+                                </button>
+                                <select
+                                    aria-label="Tens family quick pick"
+                                    value={selectedDecade}
+                                    onChange={(e) => {
+                                        const dec = e.target.value;
+                                        setSelectedDecade(dec);
+                                        if (dec !== '') {
+                                            const fam = Array.from({ length: 10 }, (_, idx) => `${dec}${idx}`);
+                                            applyQuickNumbers(fam);
+                                        }
+                                    }}
+                                    className="min-h-[44px] px-3 py-2 rounded-xl bg-slate-950/80 border border-white/10 text-slate-200 text-[11px] font-black uppercase tracking-wider focus:outline-none focus:ring-2 focus:ring-amber-500/40"
+                                >
+                                    <option value="">Tens Family</option>
+                                    {Array.from({ length: 10 }, (_, d) => (
+                                        <option key={d} value={String(d)}>{d}0–{d}9</option>
+                                    ))}
+                                </select>
+                            </>
+                        )}
+
+                        {(subGameType === SubGameType.OneDigitOpen || subGameType === SubGameType.OneDigitClose) && (
+                            <>
+                                <button
+                                    type="button"
+                                    onClick={() => applyQuickNumbers(['0', '2', '4', '6', '8'])}
+                                    className="min-h-[44px] px-3 py-2 rounded-xl bg-white/5 hover:bg-amber-500/20 border border-white/10 text-slate-200 hover:text-amber-300 text-[11px] font-black uppercase tracking-wider transition-colors cursor-pointer"
+                                >
+                                    Even
+                                </button>
+                                <button
+                                    type="button"
+                                    onClick={() => applyQuickNumbers(['1', '3', '5', '7', '9'])}
+                                    className="min-h-[44px] px-3 py-2 rounded-xl bg-white/5 hover:bg-amber-500/20 border border-white/10 text-slate-200 hover:text-amber-300 text-[11px] font-black uppercase tracking-wider transition-colors cursor-pointer"
+                                >
+                                    Odd
+                                </button>
+                                <button
+                                    type="button"
+                                    onClick={() => applyQuickNumbers(['0', '1', '2', '3', '4'])}
+                                    className="min-h-[44px] px-3 py-2 rounded-xl bg-white/5 hover:bg-amber-500/20 border border-white/10 text-slate-200 hover:text-amber-300 text-[11px] font-black uppercase tracking-wider transition-colors cursor-pointer"
+                                >
+                                    Low 0–4
+                                </button>
+                                <button
+                                    type="button"
+                                    onClick={() => applyQuickNumbers(['5', '6', '7', '8', '9'])}
+                                    className="min-h-[44px] px-3 py-2 rounded-xl bg-white/5 hover:bg-amber-500/20 border border-white/10 text-slate-200 hover:text-amber-300 text-[11px] font-black uppercase tracking-wider transition-colors cursor-pointer"
+                                >
+                                    High 5–9
+                                </button>
+                            </>
+                        )}
+
+                        {subGameType === SubGameType.Combo && (
+                            <button
+                                type="button"
+                                onClick={() => {
+                                    const pool = new Set<string>();
+                                    while (pool.size < 4) {
+                                        pool.add(String(Math.floor(Math.random() * 10)));
+                                    }
+                                    applyQuickNumbers(Array.from(pool).sort());
+                                }}
+                                className="min-h-[44px] px-3 py-2 rounded-xl bg-white/5 hover:bg-amber-500/20 border border-white/10 text-slate-200 hover:text-amber-300 text-[11px] font-black uppercase tracking-wider transition-colors cursor-pointer"
+                            >
+                                Lucky 4
+                            </button>
+                        )}
+
+                        {(numbers.trim() !== '' || amount !== '') && (
+                            <button
+                                type="button"
+                                onClick={() => { setNumbers(''); setAmount(''); setSelectedDecade(''); clearApiError(); }}
+                                className="min-h-[44px] px-3 py-2 rounded-xl bg-red-500/10 hover:bg-red-500/20 border border-red-500/20 text-red-300 text-[11px] font-black uppercase tracking-wider transition-colors cursor-pointer ml-auto"
+                            >
+                                Clear
+                            </button>
+                        )}
                     </div>
 
                     <div className={`space-y-1.5 ${isClosed ? 'opacity-50 pointer-events-none' : ''}`}>
@@ -698,11 +915,19 @@ const BettingGameView: React.FC<{
 
                 {/* Footer sits flush under form fields with Back & Submit */}
                 <div className="bg-slate-950/85 px-4 py-4 sm:px-6 border-t border-white/10 flex flex-wrap justify-between items-center gap-3">
-                    <div>
-                        <p className="text-[9px] font-bold text-slate-400 uppercase tracking-wider mb-0.5">Total Auto Deduction</p>
-                        <p className="text-xl sm:text-2xl font-black text-white russo tracking-tighter tabular-nums">PKR {parsedBet.totalStake.toLocaleString()}</p>
+                    <div className="flex flex-wrap items-baseline gap-x-5 gap-y-1">
+                        <div>
+                            <p className="text-[9px] font-bold text-slate-400 uppercase tracking-wider mb-0.5">Total Auto Deduction</p>
+                            <p className="text-xl sm:text-2xl font-black text-white russo tracking-tighter tabular-nums">PKR {parsedBet.totalStake.toLocaleString()}</p>
+                        </div>
+                        {estimatedMaxPayout > 0 && (
+                            <div>
+                                <p className="text-[9px] font-bold text-emerald-400 uppercase tracking-wider mb-0.5">Est. Max Payout (×{effectiveWinMultiplier})</p>
+                                <p className="text-base sm:text-lg font-black text-emerald-400 font-mono tracking-tight tabular-nums">PKR {estimatedMaxPayout.toLocaleString()}</p>
+                            </div>
+                        )}
                     </div>
-                    <div className="flex items-center gap-2.5 ml-auto">
+                    <div className="hidden md:flex items-center gap-2.5 ml-auto">
                         <button
                             type="button"
                             onClick={onClose}
@@ -719,6 +944,28 @@ const BettingGameView: React.FC<{
                             {isClosed ? 'Market Closed' : 'Place Bet'}
                         </button>
                     </div>
+                </div>
+            </div>
+
+            {/* Mobile Sticky Bottom Submit Bar */}
+            <div className="md:hidden fixed bottom-0 left-0 right-0 z-40 bg-slate-950/95 backdrop-blur-md border-t border-white/10 px-4 py-2.5 shadow-[0_-8px_28px_rgba(0,0,0,0.65)]">
+                <div className="max-w-3xl mx-auto flex items-center justify-between gap-3">
+                    <div className="min-w-0 font-mono tabular-nums">
+                        <p className="text-[11px] font-bold text-slate-400 truncate">
+                            {parsedBet.allNumbers.length} # · <strong className="text-white">PKR {parsedBet.totalStake.toLocaleString()}</strong>
+                        </p>
+                        <p className="text-xs font-black text-emerald-400 truncate">
+                            {estimatedMaxPayout > 0 ? `Est. Win: PKR ${estimatedMaxPayout.toLocaleString()}` : 'Enter numbers & stake'}
+                        </p>
+                    </div>
+                    <button
+                        type="button"
+                        onClick={handleOpenConfirmPopup}
+                        disabled={!canSubmitTicket}
+                        className="min-h-[48px] px-5 py-3 rounded-xl bg-amber-500 hover:bg-amber-400 disabled:bg-slate-800 disabled:text-slate-500 text-slate-950 font-black text-xs uppercase tracking-wider shadow-lg shadow-amber-500/15 whitespace-nowrap shrink-0 cursor-pointer"
+                    >
+                        {isClosed ? 'Closed' : 'Place Bet'}
+                    </button>
                 </div>
             </div>
 
@@ -766,6 +1013,10 @@ const BettingGameView: React.FC<{
                                 <div className="flex justify-between">
                                     <span className="text-slate-400">Total Deduction</span>
                                     <strong className="text-amber-400 text-sm">PKR {parsedBet.totalStake.toLocaleString()}</strong>
+                                </div>
+                                <div className="flex justify-between">
+                                    <span className="text-slate-400">Potential Win (On Hit)</span>
+                                    <strong className="text-emerald-400 text-sm">PKR {estimatedMaxPayout.toLocaleString()}</strong>
                                 </div>
                                 {estimatedCommission > 0 && (
                                     <div className="flex justify-between">
@@ -1129,6 +1380,7 @@ const UserPanel: React.FC<any> = ({ user, games, bets, placeBet }) => {
             <BettingGameView
                 game={liveSelectedGame}
                 user={user}
+                bets={bets}
                 onClose={() => { setSelectedGame(null); setApiError(null); }}
                 onPlaceBet={handlePlaceBet}
                 apiError={apiError}
