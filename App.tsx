@@ -323,7 +323,15 @@ const AppContent: React.FC = () => {
                     <>
                         <Header />
                         <main className={`flex-grow pb-8 sm:pb-12 relative ${apiError ? 'pt-10' : ''}`}>
-                            {role === Role.User && <UserPanel user={account as User} games={games} bets={bets} placeBet={placeBet} />}
+                            {role === Role.User && (
+                                <UserPanel
+                                    user={account as User}
+                                    games={games}
+                                    bets={bets}
+                                    placeBet={placeBet}
+                                    onRefreshData={async () => { await Promise.all([fetchPublicData(true), fetchPrivateData(true)]); }}
+                                />
+                            )}
                             {role === Role.Dealer && (
                                 <DealerPanel 
                                     dealer={account as Dealer} users={users} 
@@ -334,6 +342,7 @@ const AppContent: React.FC = () => {
                                     withdrawFromUserWallet={async (id, amt) => { await fetchWithAuth('/api/dealer/withdraw/user', { method: 'POST', body: JSON.stringify({ userId: id, amount: amt }) }); await fetchPrivateData(true); }} 
                                     toggleAccountRestriction={async (id) => { await fetchWithAuth(`/api/dealer/users/${id}/toggle-restriction`, { method: 'PUT' }); await fetchPrivateData(true); }} 
                                     bets={bets} games={games} placeBetAsDealer={placeBetAsDealer} isLoaded={hasInitialFetched}
+                                    onRefreshData={async () => { await Promise.all([fetchPublicData(true), fetchPrivateData(true)]); }}
                                 />
                             )}
                             {role === Role.Admin && (

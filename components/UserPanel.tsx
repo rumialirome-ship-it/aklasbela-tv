@@ -1114,7 +1114,7 @@ const BettingGameView: React.FC<{
     );
 };
 
-const ActivityCenter: React.FC<{ bets: Bet[]; games: Game[]; user: User }> = ({ bets, games, user }) => {
+const ActivityCenter: React.FC<{ bets: Bet[]; games: Game[]; user: User; onRefreshData?: () => Promise<void> }> = ({ bets, games, user, onRefreshData }) => {
     const { fetchWithAuth } = useAuth();
     const [activeTab, setActiveTab] = useState<'history' | 'ledger'>('history');
     const [dateRange, setDateRange] = useState<DateRangeFilter>(EMPTY_DATE_RANGE);
@@ -1122,29 +1122,33 @@ const ActivityCenter: React.FC<{ bets: Bet[]; games: Game[]; user: User }> = ({ 
     const [archiveBets, setArchiveBets] = useState<Bet[] | null>(null);
     const [archiveLedger, setArchiveLedger] = useState<LedgerEntry[] | null>(null);
     const [isLoadingArchive, setIsLoadingArchive] = useState(false);
+    const [refreshNonce, setRefreshNonce] = useState(0);
 
     const isDateFiltered = hasDateRange(dateRange);
     const dateRangeLabel = formatDateRangeLabel(dateRange);
+    const dateRangeKey = isDateFiltered ? buildDateRangeQuery(dateRange) : '';
 
     useEffect(() => {
-        if (!isDateFiltered) {
+        if (!isDateFiltered && refreshNonce === 0) {
             setArchiveBets(null);
             setArchiveLedger(null);
+            setIsLoadingArchive(false);
             return;
         }
         let cancelled = false;
         const loadArchive = async () => {
             setIsLoadingArchive(true);
             try {
-                const q = buildDateRangeQuery(dateRange);
                 if (activeTab === 'history') {
-                    const res = await fetchWithAuth(`/api/user/bets?${q}`);
+                    const url = isDateFiltered ? `/api/user/bets?${dateRangeKey}` : '/api/user/bets';
+                    const res = await fetchWithAuth(url);
                     const data = await res.json();
                     if (!cancelled) {
                         setArchiveBets((data.bets || []).map((b: any) => ({ ...b, timestamp: new Date(b.timestamp) })));
                     }
                 } else {
-                    const res = await fetchWithAuth(`/api/user/ledger?${q}`);
+                    const url = isDateFiltered ? `/api/user/ledger?${dateRangeKey}` : '/api/user/ledger';
+                    const res = await fetchWithAuth(url);
                     const data = await res.json();
                     if (!cancelled) {
                         setArchiveLedger((data.entries || []).map((e: any) => ({ ...e, timestamp: new Date(e.timestamp) })));
@@ -1161,7 +1165,7 @@ const ActivityCenter: React.FC<{ bets: Bet[]; games: Game[]; user: User }> = ({ 
         };
         loadArchive();
         return () => { cancelled = true; };
-    }, [dateRange, isDateFiltered, activeTab, fetchWithAuth]);
+    }, [dateRangeKey, isDateFiltered, activeTab, refreshNonce, fetchWithAuth]);
 
     const calculateBetPayout = (bet: Bet, game: Game | undefined, _userPrizeRates: PrizeRates) => {
         if (bet.settlementStatus) {
@@ -1173,16 +1177,29 @@ const ActivityCenter: React.FC<{ bets: Bet[]; games: Game[]; user: User }> = ({ 
 
     const filteredData = useMemo(() => {
         if (activeTab === 'history') {
-            const source = isDateFiltered ? (archiveBets || []) : (bets || []);
-            return source.filter(b => {
-                const game = games.find(g => g.id === b.gameId);
-                return !search || (game?.name || '').toLowerCase().includes(search.toLowerCase()) || (b.subGameType || '').toLowerCase().includes(search.toLowerCase());
-            }).sort((a, b) => new Date(b.timestamp).getTime() - new Date(a.timestamp).getTime());
+            const source = isDateFiltered ? (archiveBets || []) : (archiveBets !== null ? archiveBets : (bets || []));
+            return source
+                .map((b, idx) => ({ item: b, idx }))
+                .filter(({ item: b }) => {
+                    const game = games.find(g => g.id === b.gameId);
+                    return !search || (game?.name || '').toLowerCase().includes(search.toLowerCase()) || (b.subGameType || '').toLowerCase().includes(search.toLowerCase());
+                })
+                .sort((a, b) => {
+                    const diff = new Date(b.item.timestamp).getTime() - new Date(a.item.timestamp).getTime();
+                    return diff !== 0 ? diff : b.idx - a.idx;
+                })
+                .map(x => x.item);
         } else {
-            const source = isDateFiltered ? (archiveLedger || []) : (user.ledger || []);
-            return [...source].sort((a, b) => new Date(b.timestamp).getTime() - new Date(a.timestamp).getTime());
+            const source = isDateFiltered ? (archiveLedger || []) : (archiveLedger !== null ? archiveLedger : (user.ledger || []));
+            return source
+                .map((e, idx) => ({ item: e, idx }))
+                .sort((a, b) => {
+                    const diff = new Date(b.item.timestamp).getTime() - new Date(a.item.timestamp).getTime();
+                    return diff !== 0 ? diff : b.idx - a.idx;
+                })
+                .map(x => x.item);
         }
-    }, [activeTab, isDateFiltered, archiveBets, archiveLedger, bets, games, user, search]);
+    }, [activeTab, isDateFiltered, archiveBets, archiveLedger, bets, games, user.ledger, search]);
 
     const inputClass = "bg-slate-950/50 border border-white/5 rounded-xl p-2.5 text-[9px] sm:text-[10px] font-black uppercase tracking-widest text-slate-300 focus:ring-1 focus:ring-amber-500/50 outline-none transition-all w-full sm:w-auto";
 
@@ -1217,7 +1234,18 @@ const ActivityCenter: React.FC<{ bets: Bet[]; games: Game[]; user: User }> = ({ 
                                 <input type="text" placeholder="Search..." value={search} onChange={e => setSearch(e.target.value)} className={inputClass + " pl-10"} />
                             </div>
                         )}
-                        <button type="button" onClick={() => { setDateRange(EMPTY_DATE_RANGE); setSearch(''); }} className="shrink-0 px-3.5 py-2.5 rounded-xl border border-white/5 text-[9px] sm:text-[10px] font-black uppercase tracking-widest text-slate-400 hover:text-white hover:bg-white/5 transition-all">Current Cycle</button>
+                        <button
+                            type="button"
+                            disabled={isLoadingArchive}
+                            onClick={() => {
+                                setRefreshNonce(n => n + 1);
+                                if (onRefreshData) void onRefreshData();
+                            }}
+                            className="shrink-0 min-h-[40px] px-3.5 py-2 rounded-xl bg-amber-500/15 hover:bg-amber-500/25 disabled:opacity-50 border border-amber-500/30 text-[9px] sm:text-[10px] font-black uppercase tracking-widest text-amber-300 transition-all"
+                        >
+                            {isLoadingArchive ? 'Refreshing...' : 'Refresh'}
+                        </button>
+                        <button type="button" onClick={() => { setDateRange(EMPTY_DATE_RANGE); setSearch(''); setRefreshNonce(0); }} className="shrink-0 min-h-[40px] px-3.5 py-2 rounded-xl border border-white/5 text-[9px] sm:text-[10px] font-black uppercase tracking-widest text-slate-400 hover:text-white hover:bg-white/5 transition-all">Current Cycle</button>
                     </div>
                 </div>
             </div>
@@ -1246,7 +1274,7 @@ const ActivityCenter: React.FC<{ bets: Bet[]; games: Game[]; user: User }> = ({ 
                     </thead>
                     <tbody className="divide-y divide-white/5">
                         {isLoadingArchive ? (
-                            <tr><td colSpan={6} className="py-8 sm:py-10 text-center text-amber-400 font-bold uppercase text-[9px] sm:text-[10px] tracking-widest animate-pulse">Loading entries for {dateRangeLabel}...</td></tr>
+                            <tr><td colSpan={6} className="py-8 sm:py-10 text-center text-amber-400 font-bold uppercase text-[9px] sm:text-[10px] tracking-widest animate-pulse">{isDateFiltered ? `Loading entries for ${dateRangeLabel}...` : 'Loading current daily cycle...'}</td></tr>
                         ) : filteredData.length === 0 ? (
                             <tr><td colSpan={6} className="py-8 sm:py-10 text-center text-slate-600 font-bold uppercase text-[9px] sm:text-[10px] tracking-widest">{isDateFiltered ? `No entries recorded for ${dateRangeLabel}` : 'No entries in current daily cycle yet'}</td></tr>
                         ) : filteredData.map((item: any) => {
@@ -1311,7 +1339,7 @@ const ActivityCenter: React.FC<{ bets: Bet[]; games: Game[]; user: User }> = ({ 
     );
 };
 
-const UserPanel: React.FC<any> = ({ user, games, bets, placeBet }) => {
+const UserPanel: React.FC<any> = ({ user, games, bets, placeBet, onRefreshData }) => {
     const [selectedGame, setSelectedGame] = useState<Game | null>(null);
     const [apiError, setApiError] = useState<string | null>(null);
 
@@ -1465,7 +1493,7 @@ const UserPanel: React.FC<any> = ({ user, games, bets, placeBet }) => {
                 </div>
             </div>
 
-            <ActivityCenter bets={bets} games={games} user={user} />
+            <ActivityCenter bets={bets} games={games} user={user} onRefreshData={onRefreshData} />
         </div>
     );
 };

@@ -221,6 +221,7 @@ const AdminPanel: React.FC<any> = ({
     const [ledgerDateRange, setLedgerDateRange] = useState<DateRangeFilter>(EMPTY_DATE_RANGE);
     const [archiveAccountLedger, setArchiveAccountLedger] = useState<LedgerEntry[] | null>(null);
     const [isLoadingAccountLedger, setIsLoadingAccountLedger] = useState(false);
+    const [accountLedgerRefreshNonce, setAccountLedgerRefreshNonce] = useState(0);
 
     // Admin -> Dealers Ledger Tab State
     const [adminLedgerDateRange, setAdminLedgerDateRange] = useState<DateRangeFilter>(EMPTY_DATE_RANGE);
@@ -229,6 +230,8 @@ const AdminPanel: React.FC<any> = ({
     const [adminLedgerSearch, setAdminLedgerSearch] = useState('');
     const [archiveAdminLedger, setArchiveAdminLedger] = useState<LedgerEntry[] | null>(null);
     const [isLoadingAdminLedger, setIsLoadingAdminLedger] = useState(false);
+    const [adminLedgerRefreshNonce, setAdminLedgerRefreshNonce] = useState(0);
+    const [betSearchRefreshNonce, setBetSearchRefreshNonce] = useState(0);
 
     // Unified All-In-One Monitor Tab State
     const [monitorDateRange, setMonitorDateRange] = useState<DateRangeFilter>(EMPTY_DATE_RANGE);
@@ -303,14 +306,24 @@ const AdminPanel: React.FC<any> = ({
     const stakeDateLabel = formatDateRangeLabel(stakeDateRange);
     const hasBetDate = hasDateRange(betDateRange);
     const betDateLabel = formatDateRangeLabel(betDateRange);
+    const betDateRangeKey = hasBetDate ? buildDateRangeQuery(betDateRange) : '';
     const hasLedgerDate = hasDateRange(ledgerDateRange);
     const ledgerDateLabel = formatDateRangeLabel(ledgerDateRange);
+    const ledgerDateRangeKey = hasLedgerDate ? buildDateRangeQuery(ledgerDateRange) : '';
     const hasAdminLedgerDate = hasDateRange(adminLedgerDateRange);
     const adminLedgerDateLabel = formatDateRangeLabel(adminLedgerDateRange);
+    const adminLedgerDateRangeKey = hasAdminLedgerDate ? buildDateRangeQuery(adminLedgerDateRange) : '';
     const hasMonitorDate = hasDateRange(monitorDateRange);
     const monitorDateLabel = formatDateRangeLabel(monitorDateRange);
+    const monitorDateRangeKey = hasMonitorDate ? buildDateRangeQuery(monitorDateRange) : '';
     const hasTrafficDate = hasDateRange(trafficDateRange);
     const trafficDateLabel = formatDateRangeLabel(trafficDateRange);
+    const trafficDateRangeKey = hasTrafficDate ? buildDateRangeQuery(trafficDateRange) : '';
+    const viewingLedgerId = viewingLedger?.id || '';
+    const viewingLedgerType = viewingLedger?.type || 'dealer';
+    const betsSig = `${(bets || []).length}:${(bets && bets[0]?.id) || ''}`;
+    const dealersSig = `${(dealers || []).length}:${(dealers || []).map((d: Dealer) => `${d.id}:${d.wallet}:${d.isRestricted ? 1 : 0}`).join('|')}`;
+    const usersSig = `${(users || []).length}:${(users || []).map((u: User) => `${u.id}:${u.wallet}:${u.isRestricted ? 1 : 0}`).join('|')}`;
 
     const summaryDateRef = useRef(summaryDateRange);
     const secondWalletDateRef = useRef(secondWalletDateRange);
@@ -421,7 +434,7 @@ const AdminPanel: React.FC<any> = ({
 
     useEffect(() => {
         setBetSearchPage(1);
-    }, [betSearch, betDateRange, betSort]);
+    }, [betSearch, betDateRangeKey, betSort.key, betSort.direction]);
 
     useEffect(() => {
         if (activeTab !== 'live') return;
@@ -429,7 +442,7 @@ const AdminPanel: React.FC<any> = ({
         const timer = setTimeout(async () => {
             setBetQueryState(prev => ({ ...prev, loading: true }));
             try {
-                const params = new URLSearchParams(hasBetDate ? buildDateRangeQuery(betDateRange) : '');
+                const params = new URLSearchParams(hasBetDate ? betDateRangeKey : '');
                 if (betSearch.trim()) params.set('search', betSearch.trim());
                 params.set('sortKey', betSort.key);
                 params.set('sortDir', betSort.direction);
@@ -452,7 +465,7 @@ const AdminPanel: React.FC<any> = ({
             }
         }, betSearch ? 200 : 0);
         return () => { cancelled = true; clearTimeout(timer); };
-    }, [activeTab, betDateRange, hasBetDate, betSearch, betSort, betSearchPage, bets, fetchWithAuth]);
+    }, [activeTab, betDateRangeKey, hasBetDate, betSearch, betSort.key, betSort.direction, betSearchPage, betsSig, betSearchRefreshNonce, fetchWithAuth]);
 
     useEffect(() => {
         if (activeTab !== 'dashboard' && activeTab !== 'stakes' && activeTab !== 'limits') return;
@@ -473,23 +486,24 @@ const AdminPanel: React.FC<any> = ({
         };
         loadExposure();
         return () => { cancelled = true; };
-    }, [activeTab, stakeGameId, bets, limits, fetchWithAuth]);
+    }, [activeTab, stakeGameId, betsSig, (limits || []).length, fetchWithAuth]);
 
     useEffect(() => {
         setLedgerDateRange(EMPTY_DATE_RANGE);
         setArchiveAccountLedger(null);
         setIsLoadingAccountLedger(false);
-    }, [viewingLedger?.id, viewingLedger?.type]);
+        setAccountLedgerRefreshNonce(0);
+    }, [viewingLedgerId, viewingLedgerType]);
 
     useEffect(() => {
         let cancelled = false;
-        if (!viewingLedger) {
+        if (!viewingLedgerId) {
             setArchiveAccountLedger(null);
             setIsLoadingAccountLedger(false);
             return;
         }
-        const accountType = viewingLedger.type || 'dealer';
-        if (accountType === 'admin' && !hasLedgerDate) {
+        const accountType = viewingLedgerType || 'dealer';
+        if (accountType === 'admin' && !hasLedgerDate && accountLedgerRefreshNonce === 0) {
             setArchiveAccountLedger(null);
             setIsLoadingAccountLedger(false);
             return;
@@ -497,10 +511,10 @@ const AdminPanel: React.FC<any> = ({
         const load = async () => {
             setIsLoadingAccountLedger(true);
             try {
-                const q = hasLedgerDate ? buildDateRangeQuery(ledgerDateRange) : '';
+                const q = hasLedgerDate ? ledgerDateRangeKey : '';
                 const base = accountType === 'admin'
                     ? `/api/admin/ledger`
-                    : `/api/admin/accounts/${encodeURIComponent(accountType)}/${encodeURIComponent(viewingLedger.id)}/ledger`;
+                    : `/api/admin/accounts/${encodeURIComponent(accountType)}/${encodeURIComponent(viewingLedgerId)}/ledger`;
                 const url = q ? `${base}?${q}` : base;
                 const res = await fetchWithAuth(url);
                 const data = await res.json();
@@ -515,11 +529,11 @@ const AdminPanel: React.FC<any> = ({
         };
         load();
         return () => { cancelled = true; };
-    }, [viewingLedger, ledgerDateRange, hasLedgerDate, fetchWithAuth]);
+    }, [viewingLedgerId, viewingLedgerType, ledgerDateRangeKey, hasLedgerDate, accountLedgerRefreshNonce, fetchWithAuth]);
 
     useEffect(() => {
         let cancelled = false;
-        if (!hasAdminLedgerDate) {
+        if (!hasAdminLedgerDate && adminLedgerRefreshNonce === 0) {
             setArchiveAdminLedger(null);
             setIsLoadingAdminLedger(false);
             return;
@@ -527,7 +541,8 @@ const AdminPanel: React.FC<any> = ({
         const load = async () => {
             setIsLoadingAdminLedger(true);
             try {
-                const res = await fetchWithAuth(`/api/admin/ledger?${buildDateRangeQuery(adminLedgerDateRange)}`);
+                const url = hasAdminLedgerDate ? `/api/admin/ledger?${adminLedgerDateRangeKey}` : '/api/admin/ledger';
+                const res = await fetchWithAuth(url);
                 const data = await res.json();
                 if (!cancelled) {
                     setArchiveAdminLedger((data.entries || []).map((e: any) => ({ ...e, timestamp: new Date(e.timestamp) })));
@@ -540,7 +555,7 @@ const AdminPanel: React.FC<any> = ({
         };
         load();
         return () => { cancelled = true; };
-    }, [adminLedgerDateRange, hasAdminLedgerDate, fetchWithAuth]);
+    }, [adminLedgerDateRangeKey, hasAdminLedgerDate, adminLedgerRefreshNonce, fetchWithAuth]);
 
     useEffect(() => {
         let cancelled = false;
@@ -552,7 +567,7 @@ const AdminPanel: React.FC<any> = ({
         const load = async () => {
             setIsLoadingMonitor(true);
             try {
-                const q = buildDateRangeQuery(monitorDateRange);
+                const q = monitorDateRangeKey;
                 const [sumRes, swRes, betsRes, ledgerRes] = await Promise.all([
                     fetchWithAuth(`/api/admin/summary?${q}`),
                     fetchWithAuth(`/api/admin/second-wallet/report?${q}`),
@@ -581,7 +596,7 @@ const AdminPanel: React.FC<any> = ({
         };
         load();
         return () => { cancelled = true; };
-    }, [monitorDateRange, hasMonitorDate, fetchWithAuth]);
+    }, [monitorDateRangeKey, hasMonitorDate, fetchWithAuth]);
 
     useEffect(() => {
         let cancelled = false;
@@ -593,7 +608,7 @@ const AdminPanel: React.FC<any> = ({
         const load = async () => {
             setIsLoadingTrafficBets(true);
             try {
-                const res = await fetchWithAuth(`/api/admin/bets?${buildDateRangeQuery(trafficDateRange)}`);
+                const res = await fetchWithAuth(`/api/admin/bets?${trafficDateRangeKey}`);
                 const data = await res.json();
                 if (!cancelled) {
                     setArchiveTrafficBets((data.bets || []).map((b: any) => ({ ...b, timestamp: new Date(b.timestamp) })));
@@ -606,7 +621,7 @@ const AdminPanel: React.FC<any> = ({
         };
         load();
         return () => { cancelled = true; };
-    }, [trafficDateRange, hasTrafficDate, fetchWithAuth]);
+    }, [trafficDateRangeKey, hasTrafficDate, fetchWithAuth]);
 
     const handleRunAutoDraw = async (game: Game) => {
         if (!runAutoDraw) return;
@@ -1003,7 +1018,7 @@ const AdminPanel: React.FC<any> = ({
     }, [dealers]);
 
     const adminDealerLedgerRows = useMemo(() => {
-        const rawSource: LedgerEntry[] = hasAdminLedgerDate ? (archiveAdminLedger || []) : (admin?.ledger || []);
+        const rawSource: LedgerEntry[] = hasAdminLedgerDate ? (archiveAdminLedger || []) : (archiveAdminLedger !== null ? archiveAdminLedger : (admin?.ledger || []));
         const q = adminLedgerSearch.trim().toLowerCase();
         return [...rawSource]
             .reverse()
@@ -1029,7 +1044,7 @@ const AdminPanel: React.FC<any> = ({
     }, [hasAdminLedgerDate, archiveAdminLedger, admin?.ledger, adminLedgerType, adminLedgerDealerId, adminLedgerSearch, classifyAdminLedgerEntry]);
 
     const adminDealerLedgerTotals = useMemo(() => {
-        const rawSource: LedgerEntry[] = hasAdminLedgerDate ? (archiveAdminLedger || []) : (admin?.ledger || []);
+        const rawSource: LedgerEntry[] = hasAdminLedgerDate ? (archiveAdminLedger || []) : (archiveAdminLedger !== null ? archiveAdminLedger : (admin?.ledger || []));
         let topups = 0;
         let withdrawals = 0;
         let commissions = 0;
@@ -1151,7 +1166,7 @@ const AdminPanel: React.FC<any> = ({
             }
         }, dealerSearch ? 180 : 0);
         return () => { cancelled = true; clearTimeout(timer); };
-    }, [activeTab, dealerSearch, dealerSort, dealersPage, dealers, fetchWithAuth]);
+    }, [activeTab, dealerSearch, dealerSort.key, dealerSort.direction, dealersPage, dealersSig, fetchWithAuth]);
 
     const totalDealersCount = serverDealersState ? serverDealersState.total : filteredSortedDealers.length;
     const totalDealerPages = serverDealersState
@@ -1244,7 +1259,7 @@ const AdminPanel: React.FC<any> = ({
             }
         }, userSearch ? 180 : 0);
         return () => { cancelled = true; clearTimeout(timer); };
-    }, [activeTab, userSearch, userDealerFilter, userSort, usersPage, users, fetchWithAuth]);
+    }, [activeTab, userSearch, userDealerFilter, userSort.key, userSort.direction, usersPage, usersSig, fetchWithAuth]);
 
     const totalUsersCount = serverUsersState ? serverUsersState.total : filteredSortedUsers.length;
     const totalUserPages = serverUsersState
@@ -2860,6 +2875,14 @@ const AdminPanel: React.FC<any> = ({
                                     { key: 'game', label: 'Market' },
                                 ]}
                             />
+                            <button
+                                type="button"
+                                disabled={betQueryState.loading}
+                                onClick={() => { setBetSearchRefreshNonce(n => n + 1); if (onRefreshData) void onRefreshData(); }}
+                                className="px-4 py-3 rounded-xl bg-sky-500/15 hover:bg-sky-500/25 disabled:opacity-50 border border-sky-500/30 text-sky-300 text-[10px] font-black uppercase tracking-widest"
+                            >
+                                {betQueryState.loading ? 'Refreshing...' : 'Refresh'}
+                            </button>
                             {hasBetDate && (
                                 <button
                                     type="button"
@@ -3638,15 +3661,23 @@ const AdminPanel: React.FC<any> = ({
                                 </select>
                                 <DateRangePicker
                                     value={adminLedgerDateRange}
-                                    onChange={setAdminLedgerDateRange}
+                                    onChange={(next) => { setAdminLedgerDateRange(next); if (!hasDateRange(next)) setAdminLedgerRefreshNonce(0); }}
                                     inputClassName="bg-slate-950 border border-white/10 rounded-xl px-2.5 py-2 text-xs text-white focus:outline-none focus:border-red-500/50"
                                     labelPrefix="Admin-Dealer ledger"
                                     compact
                                 />
+                                <button
+                                    type="button"
+                                    disabled={isLoadingAdminLedger}
+                                    onClick={() => { setAdminLedgerRefreshNonce(n => n + 1); if (onRefreshData) void onRefreshData(); }}
+                                    className="px-4 py-2 rounded-xl bg-sky-500/15 hover:bg-sky-500/25 disabled:opacity-50 border border-sky-500/30 text-sky-300 text-[10px] font-black uppercase tracking-widest"
+                                >
+                                    {isLoadingAdminLedger ? 'Refreshing...' : 'Refresh'}
+                                </button>
                                 {(hasAdminLedgerDate || adminLedgerDealerId !== 'ALL' || adminLedgerSearch || adminLedgerType !== 'ALL_DEALER') && (
                                     <button
                                         type="button"
-                                        onClick={() => { setAdminLedgerDateRange(EMPTY_DATE_RANGE); setAdminLedgerDealerId('ALL'); setAdminLedgerSearch(''); setAdminLedgerType('ALL_DEALER'); }}
+                                        onClick={() => { setAdminLedgerDateRange(EMPTY_DATE_RANGE); setAdminLedgerDealerId('ALL'); setAdminLedgerSearch(''); setAdminLedgerType('ALL_DEALER'); setAdminLedgerRefreshNonce(0); }}
                                         className="px-4 py-2 rounded-xl bg-slate-800 hover:bg-slate-700 text-white text-[10px] font-black uppercase tracking-widest"
                                     >
                                         Reset
@@ -5798,6 +5829,14 @@ const AdminPanel: React.FC<any> = ({
                                     labelPrefix="Account ledger"
                                     compact
                                 />
+                                <button
+                                    type="button"
+                                    disabled={isLoadingAccountLedger}
+                                    onClick={() => { setAccountLedgerRefreshNonce(n => n + 1); if (onRefreshData) void onRefreshData(); }}
+                                    className="px-3.5 py-2 rounded-xl bg-sky-500/15 hover:bg-sky-500/25 disabled:opacity-50 border border-sky-500/30 text-sky-300 text-[10px] font-black uppercase tracking-widest"
+                                >
+                                    {isLoadingAccountLedger ? 'Refreshing...' : 'Refresh'}
+                                </button>
                                 {hasLedgerDate && (
                                     <button
                                         type="button"
@@ -5813,7 +5852,7 @@ const AdminPanel: React.FC<any> = ({
                     {(() => {
                         const liveAdminRows = admin?.ledger || viewingLedger?.ledger || [];
                         const rows = viewingLedger?.type === 'admin'
-                            ? (hasLedgerDate ? (archiveAccountLedger || []) : liveAdminRows)
+                            ? (hasLedgerDate ? (archiveAccountLedger || []) : (archiveAccountLedger !== null ? archiveAccountLedger : liveAdminRows))
                             : (archiveAccountLedger !== null ? archiveAccountLedger : (viewingLedger?.ledger || []));
                         const reversedRows = sortLedgerWithSeq(
                             rows,
@@ -5881,7 +5920,7 @@ const AdminPanel: React.FC<any> = ({
                                 <div className="md:hidden divide-y divide-white/5 font-mono text-[11px] tabular-nums">
                                     {isLoadingAccountLedger ? (
                                         <div className="p-10 text-center text-sky-400 uppercase tracking-widest animate-pulse">
-                                            Loading ledger for {ledgerDateLabel}...
+                                            {hasLedgerDate ? `Loading ledger for ${ledgerDateLabel}...` : 'Loading current daily cycle...'}
                                         </div>
                                     ) : reversedRows.length === 0 ? (
                                         <div className="p-10 text-center text-slate-500 uppercase tracking-widest">
@@ -5930,7 +5969,7 @@ const AdminPanel: React.FC<any> = ({
                                             {isLoadingAccountLedger ? (
                                                 <tr>
                                                     <td colSpan={5} className="p-12 text-center text-sky-400 uppercase tracking-widest animate-pulse">
-                                                        Loading ledger for {ledgerDateLabel}...
+                                                        {hasLedgerDate ? `Loading ledger for ${ledgerDateLabel}...` : 'Loading current daily cycle...'}
                                                     </td>
                                                 </tr>
                                             ) : reversedRows.length === 0 ? (

@@ -1,5 +1,5 @@
 
-import React, { useState, useMemo, useEffect, useRef } from 'react';
+import React, { useState, useMemo, useEffect, useRef, useCallback } from 'react';
 import { Dealer, User, PrizeRates, LedgerEntry, Bet, Game, SubGameType, UserChangeRequest } from '../types';
 import { Icons } from '../constants';
 import { useCountdown } from '../hooks/useCountdown';
@@ -91,15 +91,22 @@ const LedgerTable: React.FC<{
     entries: LedgerEntry[];
     fetchArchive?: (dateQuery: string) => Promise<LedgerEntry[]>;
     resetKey?: string;
-}> = ({ entries, fetchArchive, resetKey }) => {
+    onRefreshParent?: () => Promise<void> | void;
+}> = ({ entries, fetchArchive, resetKey, onRefreshParent }) => {
     const [dateRange, setDateRange] = useState<DateRangeFilter>(EMPTY_DATE_RANGE);
     const [archiveEntries, setArchiveEntries] = useState<LedgerEntry[] | null>(null);
     const [cycleEntries, setCycleEntries] = useState<LedgerEntry[] | null>(null);
     const [isLoadingArchive, setIsLoadingArchive] = useState(false);
+    const [refreshNonce, setRefreshNonce] = useState(0);
     const [sort, setSort] = useState<SortState<LedgerSortKey>>({ key: 'date', direction: 'desc' });
+
+    const fetchArchiveRef = useRef(fetchArchive);
+    fetchArchiveRef.current = fetchArchive;
+    const hasFetchArchive = Boolean(fetchArchive);
 
     const isDateFiltered = hasDateRange(dateRange);
     const dateRangeLabel = formatDateRangeLabel(dateRange);
+    const dateRangeKey = isDateFiltered ? buildDateRangeQuery(dateRange) : '';
     const hasInlineEntries = Array.isArray(entries) && entries.length > 0;
 
     useEffect(() => {
@@ -107,14 +114,16 @@ const LedgerTable: React.FC<{
         setArchiveEntries(null);
         setCycleEntries(null);
         setIsLoadingArchive(false);
+        setRefreshNonce(0);
     }, [resetKey]);
 
     useEffect(() => {
         let cancelled = false;
-        if (!fetchArchive) return;
+        const fetcher = fetchArchiveRef.current;
+        if (!hasFetchArchive || !fetcher) return;
         if (!isDateFiltered) {
             setArchiveEntries(null);
-            if (hasInlineEntries) {
+            if (hasInlineEntries && refreshNonce === 0) {
                 setCycleEntries(null);
                 setIsLoadingArchive(false);
                 return;
@@ -122,7 +131,7 @@ const LedgerTable: React.FC<{
             const loadCurrent = async () => {
                 setIsLoadingArchive(true);
                 try {
-                    const list = await fetchArchive('');
+                    const list = await fetcher('');
                     if (!cancelled) setCycleEntries(list);
                 } catch (e) {
                     if (!cancelled) setCycleEntries([]);
@@ -136,7 +145,7 @@ const LedgerTable: React.FC<{
         const loadArchive = async () => {
             setIsLoadingArchive(true);
             try {
-                const list = await fetchArchive(buildDateRangeQuery(dateRange));
+                const list = await fetcher(dateRangeKey);
                 if (!cancelled) setArchiveEntries(list);
             } catch (e) {
                 if (!cancelled) setArchiveEntries([]);
@@ -146,12 +155,13 @@ const LedgerTable: React.FC<{
         };
         loadArchive();
         return () => { cancelled = true; };
-    }, [dateRange, isDateFiltered, fetchArchive, hasInlineEntries, resetKey]);
+    }, [dateRangeKey, isDateFiltered, hasFetchArchive, hasInlineEntries, resetKey, refreshNonce]);
 
     const rawEntries = useMemo(() => {
         if (isDateFiltered) return archiveEntries || [];
+        if (cycleEntries !== null) return cycleEntries;
         if (hasInlineEntries) return entries;
-        return cycleEntries || [];
+        return [];
     }, [isDateFiltered, archiveEntries, hasInlineEntries, entries, cycleEntries]);
 
     const ledgerSummary = useMemo(() => {
@@ -230,6 +240,17 @@ const LedgerTable: React.FC<{
                                     Current Cycle
                                 </button>
                             )}
+                            <button
+                                type="button"
+                                disabled={isLoadingArchive}
+                                onClick={() => {
+                                    setRefreshNonce(n => n + 1);
+                                    if (onRefreshParent) void onRefreshParent();
+                                }}
+                                className="min-h-[40px] bg-cyan-500/15 hover:bg-cyan-500/25 disabled:opacity-50 border border-cyan-500/30 text-cyan-300 px-3 py-1.5 rounded-xl font-black text-[10px] uppercase tracking-widest transition-all"
+                            >
+                                {isLoadingArchive ? 'Refreshing...' : 'Refresh'}
+                            </button>
                         </>
                     )}
                     <SortControl
@@ -273,7 +294,7 @@ const LedgerTable: React.FC<{
                 <div className="md:hidden divide-y divide-slate-800/90 max-h-[62vh] overflow-y-auto">
                     {isLoadingArchive ? (
                         <div className="p-8 text-center text-cyan-400 font-bold text-xs uppercase tracking-widest animate-pulse">
-                            Loading entries for {dateRangeLabel}...
+                            {isDateFiltered ? `Loading entries for ${dateRangeLabel}...` : 'Loading current daily cycle...'}
                         </div>
                     ) : displayedEntries.length > 0 ? displayedEntries.map((entry, idx) => {
                         const debit = Number(entry.debit) || 0;
@@ -338,7 +359,7 @@ const LedgerTable: React.FC<{
                             {isLoadingArchive ? (
                                 <tr>
                                     <td colSpan={5} className="p-8 text-center text-cyan-400 font-bold text-xs uppercase tracking-widest animate-pulse">
-                                        Loading entries for {dateRangeLabel}...
+                                        {isDateFiltered ? `Loading entries for ${dateRangeLabel}...` : 'Loading current daily cycle...'}
                                     </td>
                                 </tr>
                             ) : displayedEntries.length > 0 ? displayedEntries.map(entry => (
@@ -609,6 +630,7 @@ interface DealerPanelProps {
   games: Game[];
   placeBetAsDealer: (details: { userId: string; gameId: string; betGroups: any[] }) => Promise<void>;
   isLoaded?: boolean;
+  onRefreshData?: () => Promise<void>;
 }
 
 type DealerUserSortKey = 'name' | 'id' | 'balance' | 'commission' | 'played' | 'won';
@@ -626,7 +648,8 @@ const DealerPanel: React.FC<DealerPanelProps> = ({
     bets,
     games,
     placeBetAsDealer,
-    isLoaded = false
+    isLoaded = false,
+    onRefreshData
 }) => {
   const { fetchWithAuth } = useAuth();
   const [activeTab, setActiveTab] = useState('users');
@@ -704,6 +727,9 @@ const DealerPanel: React.FC<DealerPanelProps> = ({
       setUsersPage(1);
   }, [searchQuery, userSort]);
 
+  const usersSig = `${safeUsers.length}:${safeUsers.map(u => `${u.id}:${u.wallet}:${u.isRestricted ? 1 : 0}`).join('|')}`;
+  const betsSig = `${(bets || []).length}:${(bets && bets[0]?.id) || ''}`;
+
   useEffect(() => {
       if (!isLoaded || activeTab !== 'users' || !usesServerUserPaging) return;
       let cancelled = false;
@@ -740,7 +766,17 @@ const DealerPanel: React.FC<DealerPanelProps> = ({
           }
       }, searchQuery ? 180 : 0);
       return () => { cancelled = true; clearTimeout(timer); };
-  }, [isLoaded, activeTab, usesServerUserPaging, searchQuery, userSort, usersPage, safeUsers, fetchWithAuth]);
+  }, [isLoaded, activeTab, usesServerUserPaging, searchQuery, userSort.key, userSort.direction, usersPage, usersSig, fetchWithAuth]);
+
+  const fetchViewedUserLedger = useCallback(async (q: string) => {
+      if (!viewingUserLedgerFor?.id) return [];
+      const url = q
+          ? `/api/dealer/users/${encodeURIComponent(viewingUserLedgerFor.id)}/ledger?${q}`
+          : `/api/dealer/users/${encodeURIComponent(viewingUserLedgerFor.id)}/ledger`;
+      const res = await fetchWithAuth(url);
+      const data = await res.json();
+      return (data.entries || []).map((e: any) => ({ ...e, timestamp: new Date(e.timestamp) }));
+  }, [viewingUserLedgerFor?.id, fetchWithAuth]);
 
   useEffect(() => {
       if (!isLoaded) return;
@@ -759,7 +795,7 @@ const DealerPanel: React.FC<DealerPanelProps> = ({
       };
       loadExposureSummary();
       return () => { cancelled = true; };
-  }, [isLoaded, bets, fetchWithAuth]);
+  }, [isLoaded, betsSig, fetchWithAuth]);
 
   const totalUserCount = usesServerUserPaging && serverUsersState ? serverUsersState.total : dealerUsers.length;
   const totalUserPages = usesServerUserPaging && serverUsersState
@@ -1253,9 +1289,9 @@ const DealerPanel: React.FC<DealerPanelProps> = ({
         </div>
       )}
 
-      {activeTab === 'monitor' && <div className="animate-fade-in"><DealerMonitorView dealer={safeDealer as Dealer} users={safeUsers} games={games} bets={bets} fetchWithAuth={fetchWithAuth} /></div>}
+      {activeTab === 'monitor' && <div className="animate-fade-in"><DealerMonitorView dealer={safeDealer as Dealer} users={safeUsers} games={games} bets={bets} fetchWithAuth={fetchWithAuth} onRefreshData={onRefreshData} /></div>}
       {activeTab === 'terminal' && <div className="animate-fade-in"><BettingTerminalView users={safeUsers} games={games} placeBetAsDealer={placeBetAsDealer} showToast={showToast} /></div>}
-      {activeTab === 'wallet' && <div className="animate-fade-in"><WalletView dealer={safeDealer as Dealer} fetchWithAuth={fetchWithAuth} /></div>}
+      {activeTab === 'wallet' && <div className="animate-fade-in"><WalletView dealer={safeDealer as Dealer} fetchWithAuth={fetchWithAuth} onRefreshData={onRefreshData} /></div>}
       {activeTab === 'dealerUserLedger' && (
         <div className="animate-fade-in">
           <DealerUserLedgerView
@@ -1263,10 +1299,11 @@ const DealerPanel: React.FC<DealerPanelProps> = ({
             users={safeUsers}
             fetchWithAuth={fetchWithAuth}
             onViewUserLedger={(user) => setViewingUserLedgerFor(user)}
+            onRefreshData={onRefreshData}
           />
         </div>
       )}
-      {activeTab === 'history' && <div className="animate-fade-in"><BetHistoryView bets={bets} games={games} users={safeUsers} fetchWithAuth={fetchWithAuth} /></div>}
+      {activeTab === 'history' && <div className="animate-fade-in"><BetHistoryView bets={bets} games={games} users={safeUsers} fetchWithAuth={fetchWithAuth} onRefreshData={onRefreshData} /></div>}
 
       <Modal isOpen={isUserModalOpen} onClose={() => setIsUserModalOpen(false)} title={selectedUser ? "Request Profile Edit" : "Request New User"} themeColor="emerald">
           <UserForm user={selectedUser} users={safeUsers} onSave={onSaveUser} onCancel={() => setIsUserModalOpen(false)} dealerPrizeRates={safeDealer.prizeRates as PrizeRates} dealerId={safeDealer.id} showToast={showToast} />
@@ -1285,11 +1322,8 @@ const DealerPanel: React.FC<DealerPanelProps> = ({
             <LedgerTable
                 entries={viewingUserLedgerFor.ledger}
                 resetKey={viewingUserLedgerFor.id}
-                fetchArchive={async (q) => {
-                    const res = await fetchWithAuth(`/api/dealer/users/${encodeURIComponent(viewingUserLedgerFor.id)}/ledger?${q}`);
-                    const data = await res.json();
-                    return (data.entries || []).map((e: any) => ({ ...e, timestamp: new Date(e.timestamp) }));
-                }}
+                fetchArchive={fetchViewedUserLedger}
+                onRefreshParent={onRefreshData}
             />
         </Modal>
       )}
@@ -1297,7 +1331,14 @@ const DealerPanel: React.FC<DealerPanelProps> = ({
   );
 };
 
-const WalletView: React.FC<{ dealer: Dealer; fetchWithAuth: (url: string, options?: RequestInit) => Promise<Response> }> = ({ dealer, fetchWithAuth }) => {
+const WalletView: React.FC<{ dealer: Dealer; fetchWithAuth: (url: string, options?: RequestInit) => Promise<Response>; onRefreshData?: () => Promise<void> }> = ({ dealer, fetchWithAuth, onRefreshData }) => {
+    const fetchDealerLedger = useCallback(async (q: string) => {
+        const url = q ? `/api/dealer/ledger?${q}` : '/api/dealer/ledger';
+        const res = await fetchWithAuth(url);
+        const data = await res.json();
+        return (data.entries || []).map((e: any) => ({ ...e, timestamp: new Date(e.timestamp) }));
+    }, [fetchWithAuth]);
+
     if (!dealer) return null;
     return (
         <div className="space-y-6">
@@ -1314,11 +1355,8 @@ const WalletView: React.FC<{ dealer: Dealer; fetchWithAuth: (url: string, option
             <LedgerTable
                 entries={dealer.ledger}
                 resetKey={dealer.id}
-                fetchArchive={async (q) => {
-                    const res = await fetchWithAuth(`/api/dealer/ledger?${q}`);
-                    const data = await res.json();
-                    return (data.entries || []).map((e: any) => ({ ...e, timestamp: new Date(e.timestamp) }));
-                }}
+                fetchArchive={fetchDealerLedger}
+                onRefreshParent={onRefreshData}
             />
         </div>
     );
@@ -1653,12 +1691,14 @@ const DealerMonitorView: React.FC<{
     games: Game[];
     bets: Bet[];
     fetchWithAuth: (url: string, options?: RequestInit) => Promise<Response>;
-}> = ({ dealer, users, games, bets, fetchWithAuth }) => {
+    onRefreshData?: () => Promise<void>;
+}> = ({ dealer, users, games, bets, fetchWithAuth, onRefreshData }) => {
     const [dateRange, setDateRange] = useState<DateRangeFilter>(EMPTY_DATE_RANGE);
     const [gameFilter, setGameFilter] = useState('ALL');
     const [searchTerm, setSearchTerm] = useState('');
     const [archiveBets, setArchiveBets] = useState<Bet[] | null>(null);
     const [isLoadingArchive, setIsLoadingArchive] = useState(false);
+    const [refreshNonce, setRefreshNonce] = useState(0);
     const [userPerfSort, setUserPerfSort] = useState<SortState<'won' | 'played' | 'name' | 'balance' | 'commRate' | 'userComm'>>({ key: 'won', direction: 'desc' });
     const [marketSort, setMarketSort] = useState<SortState<'name' | 'played' | 'won' | 'dealerComm' | 'bets'>>({ key: 'name', direction: 'asc' });
     const [betSort, setBetSort] = useState<SortState<'date' | 'stake' | 'payout' | 'user' | 'game'>>({ key: 'date', direction: 'desc' });
@@ -1672,14 +1712,16 @@ const DealerMonitorView: React.FC<{
 
     const isDateFiltered = hasDateRange(dateRange);
     const dateRangeLabel = formatDateRangeLabel(dateRange);
+    const dateRangeKey = isDateFiltered ? buildDateRangeQuery(dateRange) : '';
+    const selectedGameId = gameFilter !== 'ALL' ? ((games || []).find(g => g.name === gameFilter)?.id || '') : '';
+    const betsSig = `${(bets || []).length}:${(bets && bets[0]?.id) || ''}`;
 
     useEffect(() => {
         let cancelled = false;
         const loadExposure = async () => {
             setLoadingExposure(true);
             try {
-                const selectedG = gameFilter !== 'ALL' ? (games || []).find(g => g.name === gameFilter) : null;
-                const url = selectedG ? `/api/dealer/exposure?gameId=${encodeURIComponent(selectedG.id)}` : '/api/dealer/exposure';
+                const url = selectedGameId ? `/api/dealer/exposure?gameId=${encodeURIComponent(selectedGameId)}` : '/api/dealer/exposure';
                 const res = await fetchWithAuth(url);
                 if (!res.ok) return;
                 const data = await res.json();
@@ -1692,7 +1734,7 @@ const DealerMonitorView: React.FC<{
         };
         loadExposure();
         return () => { cancelled = true; };
-    }, [bets, gameFilter, games, fetchWithAuth]);
+    }, [betsSig, selectedGameId, refreshNonce, fetchWithAuth]);
 
     useEffect(() => {
         let cancelled = false;
@@ -1704,7 +1746,7 @@ const DealerMonitorView: React.FC<{
         const load = async () => {
             setIsLoadingArchive(true);
             try {
-                const res = await fetchWithAuth(`/api/dealer/bets?${buildDateRangeQuery(dateRange)}`);
+                const res = await fetchWithAuth(`/api/dealer/bets?${dateRangeKey}`);
                 const data = await res.json();
                 if (!cancelled) {
                     setArchiveBets((data.bets || []).map((b: any) => ({ ...b, timestamp: new Date(b.timestamp) })));
@@ -1717,7 +1759,7 @@ const DealerMonitorView: React.FC<{
         };
         load();
         return () => { cancelled = true; };
-    }, [dateRange, isDateFiltered, fetchWithAuth]);
+    }, [dateRangeKey, isDateFiltered, refreshNonce, fetchWithAuth]);
 
     const sourceBets = isDateFiltered ? (archiveBets || []) : (Array.isArray(bets) ? bets : []);
     const gamesById = useMemo(() => new Map<string, Game>((games || []).map(g => [g.id, g])), [games]);
@@ -1911,6 +1953,13 @@ const DealerMonitorView: React.FC<{
                         labelPrefix="Dealer monitor"
                         compact
                     />
+                    <button
+                        type="button"
+                        onClick={() => { setRefreshNonce(n => n + 1); if (onRefreshData) void onRefreshData(); }}
+                        className="min-h-[40px] px-3 py-2 rounded-xl bg-emerald-500/15 hover:bg-emerald-500/25 border border-emerald-500/30 text-emerald-300 text-[10px] font-black uppercase tracking-widest"
+                    >
+                        Refresh
+                    </button>
                     {(isDateFiltered || gameFilter !== 'ALL' || searchTerm) && (
                         <button
                             type="button"
@@ -2368,21 +2417,24 @@ const DealerUserLedgerView: React.FC<{
     users: User[];
     fetchWithAuth: (url: string, options?: RequestInit) => Promise<Response>;
     onViewUserLedger: (user: User) => void;
-}> = ({ dealer, users, fetchWithAuth, onViewUserLedger }) => {
+    onRefreshData?: () => Promise<void>;
+}> = ({ dealer, users, fetchWithAuth, onViewUserLedger, onRefreshData }) => {
     const [dateRange, setDateRange] = useState<DateRangeFilter>(EMPTY_DATE_RANGE);
     const [userFilter, setUserFilter] = useState('ALL');
     const [txTypeFilter, setTxTypeFilter] = useState<'ALL_USER' | 'DEPOSIT' | 'WITHDRAWAL' | 'USER_COMM' | 'COLLECTION_COMM' | 'ALL'>('ALL_USER');
     const [searchTerm, setSearchTerm] = useState('');
     const [archiveLedger, setArchiveLedger] = useState<LedgerEntry[] | null>(null);
     const [isLoadingArchive, setIsLoadingArchive] = useState(false);
+    const [refreshNonce, setRefreshNonce] = useState(0);
     const [sort, setSort] = useState<SortState<'date' | 'user' | 'amount' | 'debit' | 'credit' | 'balance'>>({ key: 'date', direction: 'desc' });
 
     const isDateFiltered = hasDateRange(dateRange);
     const dateRangeLabel = formatDateRangeLabel(dateRange);
+    const dateRangeKey = isDateFiltered ? buildDateRangeQuery(dateRange) : '';
 
     useEffect(() => {
         let cancelled = false;
-        if (!isDateFiltered) {
+        if (!isDateFiltered && refreshNonce === 0) {
             setArchiveLedger(null);
             setIsLoadingArchive(false);
             return;
@@ -2390,7 +2442,8 @@ const DealerUserLedgerView: React.FC<{
         const load = async () => {
             setIsLoadingArchive(true);
             try {
-                const res = await fetchWithAuth(`/api/dealer/ledger?${buildDateRangeQuery(dateRange)}`);
+                const url = isDateFiltered ? `/api/dealer/ledger?${dateRangeKey}` : '/api/dealer/ledger';
+                const res = await fetchWithAuth(url);
                 const data = await res.json();
                 if (!cancelled) {
                     setArchiveLedger((data.entries || []).map((e: any) => ({ ...e, timestamp: new Date(e.timestamp) })));
@@ -2403,7 +2456,7 @@ const DealerUserLedgerView: React.FC<{
         };
         load();
         return () => { cancelled = true; };
-    }, [dateRange, isDateFiltered, fetchWithAuth]);
+    }, [dateRangeKey, isDateFiltered, refreshNonce, fetchWithAuth]);
 
     const sortedUsersForMatch = useMemo(() => {
         return [...(users || [])].sort((a, b) => (b.id?.length || 0) - (a.id?.length || 0) || (b.name?.length || 0) - (a.name?.length || 0));
@@ -2453,7 +2506,9 @@ const DealerUserLedgerView: React.FC<{
     };
 
     const rawSource = useMemo(() => {
-        return isDateFiltered ? (archiveLedger || []) : (Array.isArray(dealer?.ledger) ? dealer.ledger : []);
+        if (isDateFiltered) return archiveLedger || [];
+        if (archiveLedger !== null) return archiveLedger;
+        return Array.isArray(dealer?.ledger) ? dealer.ledger : [];
     }, [isDateFiltered, archiveLedger, dealer?.ledger]);
 
     const filteredRows = useMemo(() => {
@@ -2571,15 +2626,23 @@ const DealerUserLedgerView: React.FC<{
                         </select>
                         <DateRangePicker
                             value={dateRange}
-                            onChange={setDateRange}
+                            onChange={(next) => { setDateRange(next); if (!hasDateRange(next)) setRefreshNonce(0); }}
                             inputClassName="bg-slate-900 border border-slate-700 rounded-xl px-2.5 py-2 text-xs text-white focus:outline-none focus:border-emerald-500"
                             labelPrefix="Dealer-User ledger"
                             compact
                         />
+                        <button
+                            type="button"
+                            disabled={isLoadingArchive}
+                            onClick={() => { setRefreshNonce(n => n + 1); if (onRefreshData) void onRefreshData(); }}
+                            className="min-h-[40px] px-3.5 py-2 rounded-xl bg-emerald-500/15 hover:bg-emerald-500/25 disabled:opacity-50 border border-emerald-500/30 text-emerald-300 text-[10px] font-black uppercase tracking-widest"
+                        >
+                            {isLoadingArchive ? 'Refreshing...' : 'Refresh'}
+                        </button>
                         {(isDateFiltered || userFilter !== 'ALL' || searchTerm || txTypeFilter !== 'ALL_USER') && (
                             <button
                                 type="button"
-                                onClick={() => { setDateRange(EMPTY_DATE_RANGE); setUserFilter('ALL'); setSearchTerm(''); setTxTypeFilter('ALL_USER'); }}
+                                onClick={() => { setDateRange(EMPTY_DATE_RANGE); setUserFilter('ALL'); setSearchTerm(''); setTxTypeFilter('ALL_USER'); setRefreshNonce(0); }}
                                 className="min-h-[40px] px-3.5 py-2 rounded-xl bg-slate-700 hover:bg-slate-600 text-white text-[10px] font-black uppercase tracking-widest"
                             >
                                 Reset
@@ -2777,11 +2840,12 @@ const DealerUserLedgerView: React.FC<{
     );
 };
 
-const BetHistoryView: React.FC<{ bets: Bet[], games: Game[], users: User[], fetchWithAuth: (url: string, options?: RequestInit) => Promise<Response> }> = ({ bets, games, users, fetchWithAuth }) => {
+const BetHistoryView: React.FC<{ bets: Bet[], games: Game[], users: User[], fetchWithAuth: (url: string, options?: RequestInit) => Promise<Response>, onRefreshData?: () => Promise<void> }> = ({ bets, games, users, fetchWithAuth, onRefreshData }) => {
     const [dateRange, setDateRange] = useState<DateRangeFilter>(EMPTY_DATE_RANGE);
     const [searchTerm, setSearchTerm] = useState('');
     const [sort, setSort] = useState<SortState<'date' | 'stake' | 'payout' | 'user' | 'game'>>({ key: 'date', direction: 'desc' });
     const [page, setPage] = useState(1);
+    const [refreshNonce, setRefreshNonce] = useState(0);
     const [queryResult, setQueryResult] = useState<{
         items: any[];
         total: number;
@@ -2793,11 +2857,13 @@ const BetHistoryView: React.FC<{ bets: Bet[], games: Game[], users: User[], fetc
     const HISTORY_PAGE_SIZE = 20;
     const isDateFiltered = hasDateRange(dateRange);
     const dateRangeLabel = formatDateRangeLabel(dateRange);
+    const dateRangeKey = isDateFiltered ? buildDateRangeQuery(dateRange) : '';
+    const betsSig = `${(bets || []).length}:${(bets && bets[0]?.id) || ''}`;
     const usesServerPaging = sort.key !== 'payout';
 
     useEffect(() => {
         setPage(1);
-    }, [dateRange, searchTerm, sort]);
+    }, [dateRangeKey, searchTerm, sort.key, sort.direction]);
 
     useEffect(() => {
         if (!usesServerPaging) return;
@@ -2811,7 +2877,7 @@ const BetHistoryView: React.FC<{ bets: Bet[], games: Game[], users: User[], fetc
         const timer = setTimeout(async () => {
             setQueryResult(prev => ({ ...prev, loading: true }));
             try {
-                const params = new URLSearchParams(isDateFiltered ? buildDateRangeQuery(dateRange) : '');
+                const params = new URLSearchParams(isDateFiltered ? dateRangeKey : '');
                 if (searchTerm.trim()) params.set('search', searchTerm.trim());
                 params.set('sortKey', sortKeyMap[sort.key] || 'date');
                 params.set('sortDir', sort.direction);
@@ -2834,7 +2900,7 @@ const BetHistoryView: React.FC<{ bets: Bet[], games: Game[], users: User[], fetc
             }
         }, searchTerm ? 200 : 0);
         return () => { cancelled = true; clearTimeout(timer); };
-    }, [dateRange, isDateFiltered, searchTerm, sort, page, bets, usesServerPaging, fetchWithAuth]);
+    }, [dateRangeKey, isDateFiltered, searchTerm, sort.key, sort.direction, page, betsSig, refreshNonce, usesServerPaging, fetchWithAuth]);
 
     const fallbackFilteredBets = useMemo(() => {
         if (usesServerPaging) return [];
@@ -2900,6 +2966,7 @@ const BetHistoryView: React.FC<{ bets: Bet[], games: Game[], users: User[], fetc
                         onChange={setSort}
                         variant="dealer"
                     />
+                    <button type="button" onClick={() => { setRefreshNonce(n => n + 1); if (onRefreshData) void onRefreshData(); }} className="min-h-[40px] bg-cyan-500/15 hover:bg-cyan-500/25 border border-cyan-500/30 text-cyan-300 px-3.5 py-2 rounded-xl font-black text-[10px] uppercase tracking-widest transition-all">Refresh</button>
                     <button type="button" onClick={() => {setDateRange(EMPTY_DATE_RANGE); setSearchTerm('');}} className="min-h-[40px] bg-slate-700 text-white px-3.5 py-2 rounded-xl font-black text-[10px] uppercase tracking-widest hover:bg-slate-600 transition-all">Current Cycle</button>
                 </div>
             </div>
