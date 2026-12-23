@@ -5772,10 +5772,23 @@ const AdminPanel: React.FC<any> = ({
             </Modal>
 
             <Modal isOpen={isUserModalOpen} onClose={() => setIsUserModalOpen(false)} title="Edit User Node">
-                <UserForm user={selectedUser} onClose={() => setIsUserModalOpen(false)} onSave={async (u, id) => {
-                    await fetchWithAuth(`/api/admin/users/${id}`, { method: 'PUT', body: JSON.stringify(u) });
-                    await refreshAnalyticalData(true);
-                }} />
+                {(() => {
+                    const linkedDealer = selectedUser
+                        ? (dealers || []).find((d: Dealer) => String(d.id).toLowerCase() === String(selectedUser.dealerId).toLowerCase())
+                        : undefined;
+                    return (
+                        <UserForm
+                            user={selectedUser}
+                            dealerCommissionRate={linkedDealer ? Number(linkedDealer.commissionRate) || 0 : undefined}
+                            dealerName={linkedDealer?.name || selectedUser?.dealerId}
+                            onClose={() => setIsUserModalOpen(false)}
+                            onSave={async (u, id) => {
+                                await fetchWithAuth(`/api/admin/users/${id}`, { method: 'PUT', body: JSON.stringify(u) });
+                                await refreshAnalyticalData(true);
+                            }}
+                        />
+                    );
+                })()}
             </Modal>
 
             <Modal isOpen={isGameConfigModalOpen} onClose={() => setIsGameConfigModalOpen(false)} title="Market Configuration">
@@ -6636,11 +6649,12 @@ const DealerForm: React.FC<{ dealer?: Dealer; onSave: (d: Dealer, originalId?: s
     );
 };
 
-const UserForm: React.FC<{ user?: User; onSave: (u: User, originalId?: string) => Promise<void>; onClose: () => void }> = ({ user, onSave, onClose }) => {
+const UserForm: React.FC<{ user?: User; dealerCommissionRate?: number; dealerName?: string; onSave: (u: User, originalId?: string) => Promise<void>; onClose: () => void }> = ({ user, dealerCommissionRate, dealerName, onSave, onClose }) => {
     const emptyUser = {
         id: '', name: '', password: '', commissionRate: 5,
         prizeRates: { oneDigitOpen: 80, oneDigitClose: 80, twoDigit: 800 }
     };
+    const maxAllowed = typeof dealerCommissionRate === 'number' ? Math.max(0, Math.min(100, dealerCommissionRate)) : 100;
     const [formData, setFormData] = useState<any>(user || emptyUser);
     const [error, setError] = useState<string | null>(null);
     const [isSaving, setIsSaving] = useState(false);
@@ -6664,11 +6678,16 @@ const UserForm: React.FC<{ user?: User; onSave: (u: User, originalId?: string) =
     const handleSubmit = async (e: React.FormEvent) => {
         e.preventDefault();
         setError(null);
+        const numericComm = Number(formData.commissionRate) || 0;
+        if (numericComm < 0 || numericComm > maxAllowed) {
+            setError(`User commission rate (${numericComm}%) cannot exceed dealer${dealerName ? ` "${dealerName}"` : ''} commission limit (${maxAllowed}%).`);
+            return;
+        }
         setIsSaving(true);
         try {
             const payload = {
                 ...formData,
-                commissionRate: Number(formData.commissionRate) || 0,
+                commissionRate: numericComm,
                 prizeRates: {
                     oneDigitOpen: Number(formData.prizeRates?.oneDigitOpen) || 0,
                     oneDigitClose: Number(formData.prizeRates?.oneDigitClose) || 0,
@@ -6693,7 +6712,17 @@ const UserForm: React.FC<{ user?: User; onSave: (u: User, originalId?: string) =
                 <div><label className={labelClass}>User ID</label><input name="id" value={formData.id} className={inputClass} disabled /></div>
                 <div><label className={labelClass}>Name</label><input name="name" value={formData.name} onChange={handleChange} className={inputClass} required /></div>
                 <div><label className={labelClass}>Password</label><input type="text" name="password" value={formData.password || ''} onChange={handleChange} className={inputClass} /></div>
-                <div><label className={labelClass}>Comm. Rate (%)</label><input type="number" min="0" step="0.1" name="commissionRate" value={formData.commissionRate} onChange={handleChange} className={inputClass} required /></div>
+                <div>
+                    <label className={labelClass}>Comm. Rate (%) — Max {maxAllowed}%</label>
+                    <input type="number" min="0" max={maxAllowed} step="0.1" name="commissionRate" value={formData.commissionRate} onChange={handleChange} className={`${inputClass} ${(Number(formData.commissionRate) || 0) > maxAllowed ? 'border border-red-500' : ''}`} required />
+                    {typeof dealerCommissionRate === 'number' && (
+                        <p className={`text-[10px] mt-1.5 ml-1 ${(Number(formData.commissionRate) || 0) > maxAllowed ? 'text-red-400 font-bold' : 'text-slate-400'}`}>
+                            {(Number(formData.commissionRate) || 0) > maxAllowed
+                                ? `Cannot exceed dealer limit (${maxAllowed}%).`
+                                : `Allowed: 0% to ${maxAllowed}% (${dealerName || 'Dealer'} limit)`}
+                        </p>
+                    )}
+                </div>
             </div>
             <div className="bg-slate-950/40 p-6 rounded-3xl border border-white/5 space-y-4">
                 <p className="text-[10px] font-black text-amber-500 uppercase tracking-[0.3em]">User Specific Prize Overrides</p>

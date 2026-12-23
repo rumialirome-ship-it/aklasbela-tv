@@ -16,6 +16,8 @@ import {
     formatDateRangeLabel,
     buildDateRangeQuery
 } from '../utils/dateRange';
+import { parseAdvancedBulkInput } from '../utils/bulkBetParser';
+import { BulkBetPreview } from './BulkBetPreview';
 
 const formatTime12h = (time24: string) => {
     if (!time24) return '';
@@ -390,10 +392,12 @@ export const UserForm: React.FC<{
     users: User[]; 
     onSave: (user: User, originalId?: string, initialDeposit?: number) => Promise<any>; 
     onCancel: () => void; 
-    dealerPrizeRates: PrizeRates, 
+    dealerPrizeRates: PrizeRates;
+    dealerCommissionRate: number;
     dealerId: string;
     showToast: (msg: string, type: 'success' | 'error') => void 
-}> = ({ user, users, onSave, onCancel, dealerId, showToast }) => {
+}> = ({ user, users, onSave, onCancel, dealerCommissionRate, dealerId, showToast }) => {
+    const maxAllowedCommission = Math.max(0, Math.min(100, Number(dealerCommissionRate) || 0));
     const [isLoading, setIsLoading] = useState(false);
     const [isPasswordVisible, setIsPasswordVisible] = useState(false);
     const [password, setPassword] = useState('');
@@ -453,6 +457,16 @@ export const UserForm: React.FC<{
         
         const isIdTaken = !user && users.some(u => u.id.toLowerCase() === formData.id.toLowerCase());
         if (isIdTaken) { showToast("⚠️ Username already exists in your managed pool.", "error"); return; }
+
+        const numericComm = Number(formData.commissionRate);
+        if (!Number.isFinite(numericComm) || numericComm < 0) {
+            showToast("⚠️ Commission rate must be 0% or higher.", "error");
+            return;
+        }
+        if (numericComm > maxAllowedCommission) {
+            showToast(`⚠️ Commission rate (${numericComm}%) cannot exceed your allowed limit of ${maxAllowedCommission}%.`, "error");
+            return;
+        }
 
         setIsLoading(true);
         try {
@@ -535,8 +549,26 @@ export const UserForm: React.FC<{
                     <input type="number" name="wallet" value={formData.wallet} onChange={handleChange} className={inputClass} disabled={!!user} min="0" step="0.01" />
                 </div>
                 <div className="sm:col-span-1">
-                    <label className={labelClass}>Comm. Rate (%)</label>
-                    <input type="number" name="commissionRate" value={formData.commissionRate} onChange={handleChange} className={inputClass} min="0" step="0.1" />
+                    <label className={labelClass}>Comm. Rate (%) — Max {maxAllowedCommission}%</label>
+                    <input
+                        type="number"
+                        name="commissionRate"
+                        value={formData.commissionRate}
+                        onChange={handleChange}
+                        className={`${inputClass} ${(Number(formData.commissionRate) || 0) > maxAllowedCommission ? 'border-red-500 focus:ring-red-500' : ''}`}
+                        min="0"
+                        max={maxAllowedCommission}
+                        step="0.1"
+                    />
+                    {(Number(formData.commissionRate) || 0) > maxAllowedCommission ? (
+                        <p className="text-[11px] font-bold text-red-400 mt-1">
+                            Cannot exceed your dealer commission limit of {maxAllowedCommission}%.
+                        </p>
+                    ) : (
+                        <p className="text-[10px] text-slate-400 mt-1">
+                            Allowed: 0% to {maxAllowedCommission}% (deducted from your dealer commission).
+                        </p>
+                    )}
                 </div>
             </div>
 
@@ -1306,7 +1338,7 @@ const DealerPanel: React.FC<DealerPanelProps> = ({
       {activeTab === 'history' && <div className="animate-fade-in"><BetHistoryView bets={bets} games={games} users={safeUsers} fetchWithAuth={fetchWithAuth} onRefreshData={onRefreshData} /></div>}
 
       <Modal isOpen={isUserModalOpen} onClose={() => setIsUserModalOpen(false)} title={selectedUser ? "Request Profile Edit" : "Request New User"} themeColor="emerald">
-          <UserForm user={selectedUser} users={safeUsers} onSave={onSaveUser} onCancel={() => setIsUserModalOpen(false)} dealerPrizeRates={safeDealer.prizeRates as PrizeRates} dealerId={safeDealer.id} showToast={showToast} />
+          <UserForm user={selectedUser} users={safeUsers} onSave={onSaveUser} onCancel={() => setIsUserModalOpen(false)} dealerPrizeRates={safeDealer.prizeRates as PrizeRates} dealerCommissionRate={Number(safeDealer.commissionRate) || 0} dealerId={safeDealer.id} showToast={showToast} />
       </Modal>
 
       <Modal isOpen={isTopUpModalOpen} onClose={() => setIsTopUpModalOpen(false)} title="Fund User Account" themeColor="emerald">
@@ -1373,6 +1405,7 @@ const BettingTerminalView: React.FC<{ users: User[]; games: Game[]; placeBetAsDe
     const [selectedGameId, setSelectedGameId] = useState('');
     const [selectedSubType, setSelectedSubType] = useState<SubGameType>(SubGameType.TwoDigit);
     const [bulkInput, setBulkInput] = useState('');
+    const [skipDuplicates, setSkipDuplicates] = useState(true);
     const [isLoading, setIsLoading] = useState(false);
 
     const selectedGame = useMemo(() => games.find(g => g.id === selectedGameId), [games, selectedGameId]);
@@ -1391,41 +1424,52 @@ const BettingTerminalView: React.FC<{ users: User[]; games: Game[]; placeBetAsDe
         }
     }, [games, selectedGameId, selectedSubType]);
 
+    const effectiveSubType = selectedGame?.name === 'AKC'
+        ? SubGameType.OneDigitClose
+        : (selectedGame?.name === 'AK' && selectedSubType === SubGameType.OneDigitClose)
+            ? SubGameType.TwoDigit
+            : selectedSubType;
+
+    const bulkResult = useMemo(
+        () => parseAdvancedBulkInput(bulkInput, {
+            gameName: selectedGame?.name,
+            deduplicate: skipDuplicates,
+            fallbackSubType: effectiveSubType,
+        }),
+        [bulkInput, selectedGame?.name, skipDuplicates, effectiveSubType]
+    );
+
+    const exampleText = selectedGame?.name === 'AKC'
+        ? 'x5 x6 Rs20\nx1, x9 R50'
+        : selectedGame?.name === 'AK'
+            ? '12 23 45 Rs20\n1x 2x R50\nK 123 Rs30 Combo'
+            : '12 23 45 Rs20\n1x 2x R50\nx5, x6 rs.30\nK 123 Rs30 Combo';
+
+    const canSubmit = Boolean(
+        selectedUserId &&
+        selectedGameId &&
+        !bulkResult.hasErrors &&
+        bulkResult.groups.length > 0 &&
+        bulkResult.totalStake > 0 &&
+        !isLoading
+    );
+
     const handleProcessBets = async () => {
-        if (!selectedUserId || !selectedGameId || !bulkInput) return;
-        const subType = selectedGame?.name === 'AKC'
-            ? SubGameType.OneDigitClose
-            : (selectedGame?.name === 'AK' && selectedSubType === SubGameType.OneDigitClose)
-                ? SubGameType.TwoDigit
-                : selectedSubType;
-        const isSingleDigit = subType === SubGameType.OneDigitOpen || subType === SubGameType.OneDigitClose;
+        if (!canSubmit) {
+            if (bulkResult.hasErrors) {
+                showToast(`Fix ${bulkResult.errorLineCount} invalid line(s) before submitting.`, "error");
+            }
+            return;
+        }
         setIsLoading(true);
         try {
-            const lines = bulkInput.split('\n').filter(l => l.trim());
-            const betGroups: any[] = [];
-            for (let i = 0; i < lines.length; i++) {
-                const line = lines[i];
-                const stakeMatch = line.match(/(?:rs|r)\s*(\d+\.?\d*)/i);
-                const stake = stakeMatch ? parseFloat(stakeMatch[1]) : 0;
-                if (!stakeMatch || !Number.isFinite(stake) || stake <= 0 || stakeMatch.index === undefined) {
-                    showToast(`Line ${i + 1} invalid: missing 'rs <amount>' (e.g. '${isSingleDigit ? '4, 7 rs100' : '14, 25 rs100'}').`, "error");
-                    return;
-                }
-                const numbersPart = line.substring(0, stakeMatch.index).trim();
-                const numbers = numbersPart.split(/[-.,\s]+/).filter(n => n.length > 0);
-                if (numbers.length === 0) {
-                    showToast(`Line ${i + 1} invalid: no numbers found before stake.`, "error");
-                    return;
-                }
-                betGroups.push({ subGameType: subType, numbers, amountPerNumber: stake });
-            }
-            if (betGroups.length === 0) {
-                showToast(isSingleDigit ? "Invalid Format: use '4, 7 rs100'" : "Invalid Format: use '14, 25 rs100'", "error");
-                return;
-            }
-            await placeBetAsDealer({ userId: selectedUserId, gameId: selectedGameId, betGroups });
+            await placeBetAsDealer({
+                userId: selectedUserId,
+                gameId: selectedGameId,
+                betGroups: bulkResult.groups
+            });
             setBulkInput('');
-            showToast("Bets confirmed successfully!", "success");
+            showToast(`Confirmed ${bulkResult.totalEntries} bet(s) totaling PKR ${bulkResult.totalStake.toLocaleString()}!`, "success");
         } catch (error: any) {
             showToast(error.message || "Terminal processing error.", "error");
         } finally {
@@ -1433,17 +1477,31 @@ const BettingTerminalView: React.FC<{ users: User[]; games: Game[]; placeBetAsDe
         }
     };
 
-    const effectiveSubType = selectedGame?.name === 'AKC'
-        ? SubGameType.OneDigitClose
-        : (selectedGame?.name === 'AK' && selectedSubType === SubGameType.OneDigitClose)
-            ? SubGameType.TwoDigit
-            : selectedSubType;
-    const isSingleMode = effectiveSubType === SubGameType.OneDigitOpen || effectiveSubType === SubGameType.OneDigitClose;
-
     return (
-        <div className="bg-slate-800/50 p-5 sm:p-6 rounded-2xl border border-slate-700 shadow-2xl">
-            <h3 className="text-xl font-bold text-white mb-5 flex items-center gap-2">Bulk Entry Terminal {Icons.clipboardList}</h3>
-            <div className="grid grid-cols-1 sm:grid-cols-3 gap-4 mb-4">
+        <div className="bg-slate-800/50 p-5 sm:p-6 rounded-2xl border border-slate-700 shadow-2xl space-y-4">
+            <div className="flex flex-wrap items-center justify-between gap-2">
+                <h3 className="text-xl font-bold text-white flex items-center gap-2">Bulk Entry Terminal {Icons.clipboardList}</h3>
+                <div className="flex items-center gap-2">
+                    <button
+                        type="button"
+                        onClick={() => setBulkInput(exampleText)}
+                        className="px-3 py-1.5 rounded-lg bg-emerald-500/15 hover:bg-emerald-500/25 border border-emerald-500/30 text-emerald-300 text-[10px] font-black uppercase tracking-wider cursor-pointer"
+                    >
+                        Insert Example
+                    </button>
+                    {bulkInput && (
+                        <button
+                            type="button"
+                            onClick={() => setBulkInput('')}
+                            className="px-3 py-1.5 rounded-lg bg-red-500/10 hover:bg-red-500/20 border border-red-500/25 text-red-300 text-[10px] font-black uppercase tracking-wider cursor-pointer"
+                        >
+                            Clear
+                        </button>
+                    )}
+                </div>
+            </div>
+
+            <div className="grid grid-cols-1 sm:grid-cols-3 gap-4">
                 <select value={selectedUserId} onChange={e => setSelectedUserId(e.target.value)} className="bg-slate-900 text-white p-3 rounded-xl border border-slate-700 text-xs font-bold uppercase tracking-wider">
                     <option value="">-- Choose Account --</option>
                     {Array.isArray(users) && users.filter(u => !u.isRestricted).map(u => <option key={u.id} value={u.id}>{u.name} ({u.id})</option>)}
@@ -1456,28 +1514,66 @@ const BettingTerminalView: React.FC<{ users: User[]; games: Game[]; placeBetAsDe
                     value={effectiveSubType}
                     onChange={e => setSelectedSubType(e.target.value as SubGameType)}
                     disabled={selectedGame?.name === 'AKC'}
+                    title="Default type for plain single digits (1x, x5, and K/Combo are auto-detected)"
                     className="bg-slate-900 text-white p-3 rounded-xl border border-slate-700 text-xs font-bold uppercase tracking-wider disabled:opacity-60"
                 >
                     {selectedGame?.name === 'AKC' ? (
-                        <option value={SubGameType.OneDigitClose}>1 Digit Close (0-9)</option>
+                        <option value={SubGameType.OneDigitClose}>Default: 1 Digit Close (0-9)</option>
                     ) : selectedGame?.name === 'AK' ? (
                         <>
-                            <option value={SubGameType.TwoDigit}>2 Digit (00-99)</option>
-                            <option value={SubGameType.OneDigitOpen}>1 Digit Open (0-9)</option>
+                            <option value={SubGameType.TwoDigit}>Auto / Default: 2 Digit</option>
+                            <option value={SubGameType.OneDigitOpen}>Default: 1 Digit Open (0-9)</option>
                         </>
                     ) : (
                         <>
-                            <option value={SubGameType.TwoDigit}>2 Digit (00-99)</option>
-                            <option value={SubGameType.OneDigitOpen}>1 Digit Open (0-9)</option>
-                            <option value={SubGameType.OneDigitClose}>1 Digit Close (0-9)</option>
+                            <option value={SubGameType.TwoDigit}>Auto / Default: 2 Digit</option>
+                            <option value={SubGameType.OneDigitOpen}>Default: 1 Digit Open (0-9)</option>
+                            <option value={SubGameType.OneDigitClose}>Default: 1 Digit Close (0-9)</option>
                         </>
                     )}
                 </select>
             </div>
-            <textarea rows={8} value={bulkInput} onChange={e => setBulkInput(e.target.value)} placeholder={isSingleMode ? "Entry Format Example (1 Digit):&#10;4, 7 rs50&#10;1, 9 rs100" : "Entry Format Example (2 Digit):&#10;14, 25, 33 rs50&#10;88, 91 rs100"} className="w-full bg-slate-900 text-white p-4 rounded-xl border border-slate-700 font-mono text-xs focus:ring-1 focus:ring-emerald-500" />
-            <div className="flex justify-end mt-4">
-                <button onClick={handleProcessBets} disabled={!selectedUserId || !selectedGameId || !bulkInput || isLoading} className="w-full sm:w-auto bg-emerald-600 hover:bg-emerald-500 text-white font-black py-3 px-10 rounded-xl disabled:opacity-50 transition-all uppercase tracking-widest text-xs shadow-lg shadow-emerald-900/40">
-                    {isLoading ? 'PROCESSING...' : 'CONFIRM BULK ENTRIES'}
+
+            <div className="space-y-2">
+                <textarea
+                    rows={6}
+                    value={bulkInput}
+                    onChange={e => setBulkInput(e.target.value)}
+                    placeholder={exampleText}
+                    className="w-full bg-slate-900 text-white p-4 rounded-xl border border-slate-700 font-mono text-xs sm:text-sm focus:ring-1 focus:ring-emerald-500 leading-relaxed"
+                />
+                <div className="flex flex-wrap items-center gap-x-2 gap-y-1 text-[11px] font-mono text-slate-400">
+                    <span><strong className="text-amber-300">12 23 45 Rs20</strong> (2D)</span>
+                    <span aria-hidden="true">·</span>
+                    <span><strong className="text-sky-300">1x 2x R50</strong> (Open)</span>
+                    <span aria-hidden="true">·</span>
+                    <span><strong className="text-emerald-300">x5 x6 rs30</strong> (Close)</span>
+                    <span aria-hidden="true">·</span>
+                    <span><strong className="text-fuchsia-300">K 123 Rs30 Combo</strong> (3–7 digits)</span>
+                    <span aria-hidden="true">·</span>
+                    <span className="text-slate-500">Any separator & R/Rs accepted</span>
+                </div>
+            </div>
+
+            <BulkBetPreview
+                result={bulkResult}
+                deduplicate={skipDuplicates}
+                onToggleDeduplicate={setSkipDuplicates}
+                variant="dealer"
+                maxHeightClass="max-h-80"
+            />
+
+            <div className="flex flex-wrap items-center justify-between gap-3 pt-1">
+                <div className="text-xs font-mono tabular-nums text-slate-300">
+                    Total Booking: <strong className="text-emerald-400 text-sm">PKR {bulkResult.totalStake.toLocaleString()}</strong>
+                    {bulkResult.totalEntries > 0 && <span className="text-slate-400 ml-2">({bulkResult.totalEntries} entries)</span>}
+                </div>
+                <button
+                    onClick={handleProcessBets}
+                    disabled={!canSubmit}
+                    className="w-full sm:w-auto bg-emerald-600 hover:bg-emerald-500 text-white font-black py-3 px-10 rounded-xl disabled:opacity-50 transition-all uppercase tracking-widest text-xs shadow-lg shadow-emerald-900/40 cursor-pointer"
+                >
+                    {isLoading ? 'PROCESSING...' : bulkResult.hasErrors ? 'FIX INVALID LINES' : 'CONFIRM BULK ENTRIES'}
                 </button>
             </div>
         </div>

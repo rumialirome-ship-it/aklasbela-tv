@@ -12,6 +12,8 @@ import {
     formatDateRangeLabel,
     buildDateRangeQuery
 } from '../utils/dateRange';
+import { parseAdvancedBulkInput } from '../utils/bulkBetParser';
+import { BulkBetPreview } from './BulkBetPreview';
 
 const formatTime12h = (time24: string | undefined) => {
     if (!time24 || typeof time24 !== 'string' || !time24.includes(':')) return '--:--';
@@ -333,6 +335,7 @@ const BettingGameView: React.FC<{
     const [numbers, setNumbers] = useState<string>('');
     const [amount, setAmount] = useState<number | ''>('');
     const [selectedDecade, setSelectedDecade] = useState<string>('');
+    const [skipDuplicates, setSkipDuplicates] = useState(true);
     const [isProcessing, setIsProcessing] = useState(false);
     const [isConfirmModalOpen, setIsConfirmModalOpen] = useState(false);
     const [confirmedReceipt, setConfirmedReceipt] = useState<{
@@ -362,9 +365,24 @@ const BettingGameView: React.FC<{
         window.scrollTo({ top: 0, behavior: 'auto' });
     }, [game?.id, game?.name]);
 
+    const isBulk = subGameType === SubGameType.Bulk;
+
     const parsedBet = useMemo(
-        () => parseBetInputWithRs(numbers, subGameType, amount),
-        [numbers, subGameType, amount]
+        () => (isBulk ? {
+            groups: [] as ParsedBetGroup[],
+            allNumbers: [] as string[],
+            inlineAmountUsed: false,
+            inlineAmountValue: null as number | null,
+            invalidTokens: [] as string[],
+            unpricedTokens: [] as string[],
+            totalStake: 0
+        } : parseBetInputWithRs(numbers, subGameType, amount)),
+        [isBulk, numbers, subGameType, amount]
+    );
+
+    const bulkResult = useMemo(
+        () => (isBulk ? parseAdvancedBulkInput(numbers, { gameName: game.name, deduplicate: skipDuplicates }) : null),
+        [isBulk, numbers, game.name, skipDuplicates]
     );
 
     const comboDigitCount = useMemo(() => {
@@ -432,14 +450,16 @@ const BettingGameView: React.FC<{
         }
     };
 
-    const isBulk = subGameType === SubGameType.Bulk;
+    const activeGroups = isBulk ? (bulkResult?.groups || []) : parsedBet.groups;
+    const activeTotalStake = isBulk ? (bulkResult?.totalStake || 0) : parsedBet.totalStake;
+    const activeTotalEntries = isBulk ? (bulkResult?.totalEntries || 0) : parsedBet.allNumbers.length;
+
     const canSubmitTicket =
         !isClosed &&
         !isProcessing &&
-        parsedBet.groups.length > 0 &&
-        parsedBet.totalStake > 0 &&
-        parsedBet.invalidTokens.length === 0 &&
-        !(isBulk && parsedBet.unpricedTokens.length > 0);
+        (isBulk
+            ? Boolean(bulkResult && !bulkResult.hasErrors && bulkResult.groups.length > 0 && bulkResult.totalStake > 0)
+            : (parsedBet.groups.length > 0 && parsedBet.totalStake > 0 && parsedBet.invalidTokens.length === 0));
 
     const prizeRates = user?.prizeRates || { twoDigit: 900, oneDigitOpen: 90, oneDigitClose: 90 };
     const activePrizeMultiplier =
@@ -451,19 +471,28 @@ const BettingGameView: React.FC<{
     const effectiveWinMultiplier = activePrizeMultiplier / 10;
 
     const estimatedMaxPayout = useMemo(() => {
-        if (parsedBet.groups.length === 0) return 0;
-        const stakeByNumber = new Map<string, number>();
-        for (const grp of parsedBet.groups) {
+        if (activeGroups.length === 0) return 0;
+        const stakesByTypeAndNum: Record<string, Map<string, number>> = {
+            [SubGameType.TwoDigit]: new Map(),
+            [SubGameType.OneDigitOpen]: new Map(),
+            [SubGameType.OneDigitClose]: new Map(),
+        };
+        for (const grp of activeGroups) {
+            const bucket = stakesByTypeAndNum[grp.subGameType] || stakesByTypeAndNum[SubGameType.TwoDigit];
             for (const num of grp.numbers) {
-                stakeByNumber.set(num, (stakeByNumber.get(num) || 0) + grp.amountPerNumber);
+                bucket.set(num, (bucket.get(num) || 0) + grp.amountPerNumber);
             }
         }
-        let maxSingleHitStake = 0;
-        stakeByNumber.forEach((v) => {
-            if (v > maxSingleHitStake) maxSingleHitStake = v;
-        });
-        return Math.round(maxSingleHitStake * effectiveWinMultiplier * 100) / 100;
-    }, [parsedBet.groups, effectiveWinMultiplier]);
+        const maxOf = (m: Map<string, number>) => {
+            let max = 0;
+            m.forEach(v => { if (v > max) max = v; });
+            return max;
+        };
+        const twoDWin = maxOf(stakesByTypeAndNum[SubGameType.TwoDigit]) * (prizeRates.twoDigit / 10);
+        const openWin = maxOf(stakesByTypeAndNum[SubGameType.OneDigitOpen]) * (prizeRates.oneDigitOpen / 10);
+        const closeWin = maxOf(stakesByTypeAndNum[SubGameType.OneDigitClose]) * (prizeRates.oneDigitClose / 10);
+        return Math.round((twoDWin + openWin + closeWin) * 100) / 100;
+    }, [activeGroups, prizeRates.twoDigit, prizeRates.oneDigitOpen, prizeRates.oneDigitClose]);
 
     const lastMatchingBet = useMemo(() => {
         const list = Array.isArray(bets) ? bets : [];
@@ -555,15 +584,15 @@ const BettingGameView: React.FC<{
         try {
             await onPlaceBet({
                 gameId: game.id,
-                betGroups: parsedBet.groups
+                betGroups: activeGroups
             });
-            const totalNumbers = parsedBet.groups.reduce((s, g) => s + g.numbers.length, 0);
+            const totalNumbers = activeGroups.reduce((s, g) => s + g.numbers.length, 0);
             setIsConfirmModalOpen(false);
             setConfirmedReceipt({
                 gameName: game.name,
-                groups: parsedBet.groups,
+                groups: activeGroups,
                 totalNumbers,
-                totalStake: parsedBet.totalStake
+                totalStake: activeTotalStake
             });
             setNumbers('');
             setAmount('');
@@ -578,12 +607,16 @@ const BettingGameView: React.FC<{
         [SubGameType.TwoDigit]: { label: '2-Digit', desc: 'Enter pairs (00-99) — optional Rs + amount', color: 'amber' },
         [SubGameType.OneDigitOpen]: { label: 'Open', desc: 'Enter first digit (0-9) — optional Rs + amount', color: 'sky' },
         [SubGameType.OneDigitClose]: { label: 'Close', desc: 'Enter second digit (0-9) — optional Rs + amount', color: 'emerald' },
-        [SubGameType.Bulk]: { label: 'Bulk', desc: 'Write numbers followed by Rs / RS / rs + amount', color: 'indigo' },
+        [SubGameType.Bulk]: { label: 'Bulk', desc: 'Smart parser: 2-Digit, Open (1x), Close (x5), Combo (K / Combo) with R or Rs', color: 'indigo' },
         [SubGameType.Combo]: { label: 'Combo', desc: 'Up to 6 unique digits (max 6) — optional Rs + amount', color: 'pink' }
     };
 
-    const estimatedCommission = Math.round(parsedBet.totalStake * ((Number(user?.commissionRate) || 0) / 100) * 100) / 100;
-    const balanceAfterBet = Math.round(((Number(user?.wallet) || 0) - parsedBet.totalStake + estimatedCommission) * 100) / 100;
+    const bulkExampleText = game.name === 'AK'
+        ? '12 23 45 Rs20\n1x 2x R50\nK 123 Rs30 Combo'
+        : '12 23 45 Rs20\n1x 2x R50\nx5, x6 rs.30\nK 123 Rs30 Combo';
+
+    const estimatedCommission = Math.round(activeTotalStake * ((Number(user?.commissionRate) || 0) / 100) * 100) / 100;
+    const balanceAfterBet = Math.round(((Number(user?.wallet) || 0) - activeTotalStake + estimatedCommission) * 100) / 100;
 
     return (
         <div className="max-w-3xl mx-auto px-3 sm:px-6 pt-3 sm:pt-5 pb-24 md:pb-5 animate-fade-in">
@@ -794,17 +827,41 @@ const BettingGameView: React.FC<{
                             )}
                         </div>
                         {isBulk ? (
-                            <div className="space-y-2">
-                                <textarea
-                                    rows={4}
-                                    value={numbers}
-                                    onChange={handleNumberInputChange}
-                                    className="w-full bg-slate-950/80 p-3.5 rounded-2xl border border-white/10 focus:ring-2 focus:ring-amber-500/50 focus:outline-none text-white font-mono placeholder-slate-500 text-sm sm:text-base"
-                                    placeholder={'Example:\n12, 34, 56 Rs 100\n78, 90 rs.200'}
-                                    disabled={isClosed}
-                                />
-                                <p className="text-[11px] font-mono text-slate-400">
-                                    Amount after <strong className="text-amber-400">Rs / RS / rs</strong> with any symbol (e.g. <span className="text-slate-200">Rs 100</span>, <span className="text-slate-200">Rs.100</span>, <span className="text-slate-200">rs:100</span>, <span className="text-slate-200">RS=100</span>, <span className="text-slate-200">rs-100</span>) deducts automatically.
+                            <div className="space-y-2.5">
+                                <div className="relative">
+                                    <textarea
+                                        rows={5}
+                                        value={numbers}
+                                        onChange={handleNumberInputChange}
+                                        className="w-full bg-slate-950/80 p-3.5 rounded-2xl border border-white/10 focus:ring-2 focus:ring-amber-500/50 focus:outline-none text-white font-mono placeholder-slate-500 text-sm sm:text-base leading-relaxed"
+                                        placeholder={bulkExampleText}
+                                        disabled={isClosed}
+                                    />
+                                </div>
+                                <div className="flex flex-wrap items-center justify-between gap-2 text-[11px] font-mono text-slate-400">
+                                    <div className="flex flex-wrap items-center gap-x-2 gap-y-1">
+                                        <span><strong className="text-amber-300">12 23 45 Rs20</strong> (2D)</span>
+                                        <span aria-hidden="true">·</span>
+                                        <span><strong className="text-sky-300">1x 2x R50</strong> (Open)</span>
+                                        {game.name !== 'AK' && (
+                                            <>
+                                                <span aria-hidden="true">·</span>
+                                                <span><strong className="text-emerald-300">x5 x6 rs30</strong> (Close)</span>
+                                            </>
+                                        )}
+                                        <span aria-hidden="true">·</span>
+                                        <span><strong className="text-fuchsia-300">K 123 Rs30 Combo</strong> (3–7 digits)</span>
+                                    </div>
+                                    <button
+                                        type="button"
+                                        onClick={() => { clearApiError(); setNumbers(bulkExampleText); }}
+                                        className="px-2.5 py-1 rounded-lg bg-amber-500/15 hover:bg-amber-500/25 border border-amber-500/30 text-amber-300 text-[10px] font-black uppercase tracking-wider cursor-pointer shrink-0"
+                                    >
+                                        Insert Example
+                                    </button>
+                                </div>
+                                <p className="text-[10px] text-slate-500 font-mono">
+                                    Accepts any separators (space, comma, hyphen, slash, etc.) and both <strong className="text-slate-300">R</strong> / <strong className="text-slate-300">Rs</strong>.
                                 </p>
                             </div>
                         ) : (
@@ -860,8 +917,15 @@ const BettingGameView: React.FC<{
                         </div>
                     )}
 
-                    {/* Parsed Breakdown & Validation Feedback */}
-                    {(parsedBet.groups.length > 0 || parsedBet.allNumbers.length > 0 || parsedBet.unpricedTokens.length > 0 || parsedBet.invalidTokens.length > 0) && (
+                    {/* Parsed Breakdown & Real-Time Validation Feedback */}
+                    {isBulk && bulkResult ? (
+                        <BulkBetPreview
+                            result={bulkResult}
+                            deduplicate={skipDuplicates}
+                            onToggleDeduplicate={setSkipDuplicates}
+                            variant="user"
+                        />
+                    ) : (parsedBet.groups.length > 0 || parsedBet.allNumbers.length > 0 || parsedBet.unpricedTokens.length > 0 || parsedBet.invalidTokens.length > 0) && (
                         <div className="p-3 bg-slate-950/50 rounded-xl border border-white/5 space-y-2 max-h-36 overflow-y-auto no-scrollbar">
                             {parsedBet.groups.length > 0 ? (
                                 <>
@@ -892,9 +956,7 @@ const BettingGameView: React.FC<{
 
                             {parsedBet.unpricedTokens.length > 0 && (
                                 <p className="text-[11px] font-mono text-amber-300">
-                                    {isBulk
-                                        ? `Add Rs <amount> after: ${parsedBet.unpricedTokens.join(', ')}`
-                                        : `Pending stake for: ${parsedBet.unpricedTokens.join(', ')}`}
+                                    Pending stake for: {parsedBet.unpricedTokens.join(', ')}
                                 </p>
                             )}
 
@@ -918,11 +980,13 @@ const BettingGameView: React.FC<{
                     <div className="flex flex-wrap items-baseline gap-x-5 gap-y-1">
                         <div>
                             <p className="text-[9px] font-bold text-slate-400 uppercase tracking-wider mb-0.5">Total Auto Deduction</p>
-                            <p className="text-xl sm:text-2xl font-black text-white russo tracking-tighter tabular-nums">PKR {parsedBet.totalStake.toLocaleString()}</p>
+                            <p className="text-xl sm:text-2xl font-black text-white russo tracking-tighter tabular-nums">PKR {activeTotalStake.toLocaleString()}</p>
                         </div>
                         {estimatedMaxPayout > 0 && (
                             <div>
-                                <p className="text-[9px] font-bold text-emerald-400 uppercase tracking-wider mb-0.5">Est. Max Payout (×{effectiveWinMultiplier})</p>
+                                <p className="text-[9px] font-bold text-emerald-400 uppercase tracking-wider mb-0.5">
+                                    {isBulk ? 'Est. Max Win' : `Est. Max Payout (×${effectiveWinMultiplier})`}
+                                </p>
                                 <p className="text-base sm:text-lg font-black text-emerald-400 font-mono tracking-tight tabular-nums">PKR {estimatedMaxPayout.toLocaleString()}</p>
                             </div>
                         )}
@@ -941,7 +1005,7 @@ const BettingGameView: React.FC<{
                             disabled={!canSubmitTicket}
                             className="min-h-[48px] bg-amber-500 hover:bg-amber-400 disabled:bg-slate-800 disabled:text-slate-600 text-slate-950 font-black px-6 sm:px-8 py-3 rounded-xl transition-all uppercase tracking-wider text-xs sm:text-sm shadow-lg shadow-amber-500/10 whitespace-nowrap shrink-0 cursor-pointer"
                         >
-                            {isClosed ? 'Market Closed' : 'Place Bet'}
+                            {isClosed ? 'Market Closed' : isBulk && bulkResult?.hasErrors ? 'Fix Errors' : 'Place Bet'}
                         </button>
                     </div>
                 </div>
@@ -952,10 +1016,14 @@ const BettingGameView: React.FC<{
                 <div className="max-w-3xl mx-auto flex items-center justify-between gap-3">
                     <div className="min-w-0 font-mono tabular-nums">
                         <p className="text-[11px] font-bold text-slate-400 truncate">
-                            {parsedBet.allNumbers.length} # · <strong className="text-white">PKR {parsedBet.totalStake.toLocaleString()}</strong>
+                            {activeTotalEntries} # · <strong className="text-white">PKR {activeTotalStake.toLocaleString()}</strong>
                         </p>
                         <p className="text-xs font-black text-emerald-400 truncate">
-                            {estimatedMaxPayout > 0 ? `Est. Win: PKR ${estimatedMaxPayout.toLocaleString()}` : 'Enter numbers & stake'}
+                            {isBulk && bulkResult?.hasErrors
+                                ? `${bulkResult.errorLineCount} invalid line(s)`
+                                : estimatedMaxPayout > 0
+                                    ? `Est. Win: PKR ${estimatedMaxPayout.toLocaleString()}`
+                                    : 'Enter numbers & stake'}
                         </p>
                     </div>
                     <button
@@ -994,7 +1062,7 @@ const BettingGameView: React.FC<{
 
                         <div className="p-5 space-y-4">
                             <div className="bg-slate-950/70 border border-white/5 rounded-2xl p-3.5 max-h-44 overflow-y-auto no-scrollbar space-y-2">
-                                {parsedBet.groups.map((grp, idx) => (
+                                {activeGroups.map((grp, idx) => (
                                     <div key={idx} className="text-xs font-mono tabular-nums space-y-0.5 pb-2 last:pb-0 border-b last:border-b-0 border-white/5">
                                         <div className="flex justify-between text-slate-400">
                                             <span>{grp.subGameType} ({grp.numbers.length} #)</span>
@@ -1008,11 +1076,11 @@ const BettingGameView: React.FC<{
                             <div className="space-y-2 text-xs font-mono tabular-nums bg-slate-950/40 rounded-2xl p-3.5 border border-white/5">
                                 <div className="flex justify-between">
                                     <span className="text-slate-400">Total Numbers</span>
-                                    <strong className="text-white">{parsedBet.allNumbers.length}</strong>
+                                    <strong className="text-white">{activeTotalEntries}</strong>
                                 </div>
                                 <div className="flex justify-between">
                                     <span className="text-slate-400">Total Deduction</span>
-                                    <strong className="text-amber-400 text-sm">PKR {parsedBet.totalStake.toLocaleString()}</strong>
+                                    <strong className="text-amber-400 text-sm">PKR {activeTotalStake.toLocaleString()}</strong>
                                 </div>
                                 <div className="flex justify-between">
                                     <span className="text-slate-400">Potential Win (On Hit)</span>

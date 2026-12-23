@@ -3021,6 +3021,15 @@ const updateDealer = (d, originalId) => {
     };
     const commRate = sanitizeNumber(d?.commissionRate, existing.commissionRate);
     if (commRate < 0 || commRate > 100) throw { status: 400, message: 'Commission rate must be between 0% and 100%.' };
+    const highestUser = db.prepare(
+        'SELECT id, name, commissionRate FROM users WHERE LOWER(dealerId) = LOWER(?) AND commissionRate > ? ORDER BY commissionRate DESC LIMIT 1'
+    ).get(existing.id, commRate);
+    if (highestUser) {
+        throw {
+            status: 400,
+            message: `Cannot lower dealer commission to ${commRate}% while member "${highestUser.name}" (${highestUser.id}) has ${highestUser.commissionRate}%. Lower the user's commission first.`
+        };
+    }
     const nextName = typeof d?.name === 'string' && d.name.trim() ? d.name.trim() : existing.name;
 
     runInTransaction(() => {
@@ -3711,6 +3720,19 @@ const findUserByDealer = (uId, dId) => {
     return findAccountById(userRow.id, 'users');
 };
 
+const assertUserCommissionWithinDealerLimit = (commRate, dealer) => {
+    if (!Number.isFinite(commRate) || commRate < 0 || commRate > 100) {
+        throw { status: 400, message: 'Commission rate must be between 0% and 100%.' };
+    }
+    const dealerLimit = Math.max(0, Math.min(100, sanitizeNumber(dealer?.commissionRate, 0)));
+    if (commRate > dealerLimit) {
+        throw {
+            status: 400,
+            message: `User commission rate (${commRate}%) cannot exceed dealer "${dealer?.name || dealer?.id || ''}" commission limit (${dealerLimit}%).`
+        };
+    }
+};
+
 const createUser = (u, dId, dep = 0) => {
     if (!u || typeof u.id !== 'string' || !u.id.trim()) throw { status: 400, message: 'Member Login ID is required.' };
     if (typeof u.name !== 'string' || !u.name.trim()) throw { status: 400, message: 'Member display name is required.' };
@@ -3721,12 +3743,13 @@ const createUser = (u, dId, dep = 0) => {
     if (existing.account) throw { status: 400, message: `The member ID "${cleanId}" is already registered.` };
 
     const dealer = findAccountById(dId, 'dealers');
+    if (!dealer) throw { status: 404, message: 'Dealer account not found.' };
     const depositAmount = Math.round(sanitizeNumber(dep, 0) * 100) / 100;
     if (!Number.isFinite(depositAmount) || depositAmount < 0) throw { status: 400, message: 'Invalid funding value.' };
-    if (!dealer || dealer.wallet < depositAmount) throw { status: 400, message: 'Dealer liquidity insufficient for allocation.' };
+    if (dealer.wallet < depositAmount) throw { status: 400, message: 'Dealer liquidity insufficient for allocation.' };
 
     const commRate = sanitizeNumber(u.commissionRate, 0);
-    if (commRate < 0 || commRate > 100) throw { status: 400, message: 'Commission rate must be between 0% and 100%.' };
+    assertUserCommissionWithinDealerLimit(commRate, dealer);
 
     const prizeRates = {
         oneDigitOpen: sanitizeNumber(u.prizeRates?.oneDigitOpen, 90),
@@ -3781,8 +3804,10 @@ const updateUser = (u, uId, dId) => {
         twoDigit: sanitizeNumber(u?.betLimits?.twoDigit, existing.betLimits?.twoDigit ?? 5000),
         perDraw: sanitizeNumber(u?.betLimits?.perDraw, existing.betLimits?.perDraw ?? 20000)
     };
+    const dealer = findAccountById(existing.dealerId || dId, 'dealers', { includeLedger: false });
+    if (!dealer) throw { status: 404, message: 'Dealer account not found.' };
     const commRate = sanitizeNumber(u?.commissionRate, existing.commissionRate);
-    if (commRate < 0 || commRate > 100) throw { status: 400, message: 'Commission rate must be between 0% and 100%.' };
+    assertUserCommissionWithinDealerLimit(commRate, dealer);
     const nextName = typeof u?.name === 'string' && u.name.trim() ? u.name.trim() : existing.name;
 
     runInTransaction(() => {
@@ -3818,8 +3843,10 @@ const updateUserByAdmin = (u, uId) => {
         twoDigit: sanitizeNumber(u?.betLimits?.twoDigit, existing.betLimits?.twoDigit ?? 5000),
         perDraw: sanitizeNumber(u?.betLimits?.perDraw, existing.betLimits?.perDraw ?? 20000)
     };
+    const dealer = findAccountById(existing.dealerId, 'dealers', { includeLedger: false });
+    if (!dealer) throw { status: 404, message: 'Linked dealer account not found.' };
     const commRate = sanitizeNumber(u?.commissionRate, existing.commissionRate);
-    if (commRate < 0 || commRate > 100) throw { status: 400, message: 'Commission rate must be between 0% and 100%.' };
+    assertUserCommissionWithinDealerLimit(commRate, dealer);
     const nextName = typeof u?.name === 'string' && u.name.trim() ? u.name.trim() : existing.name;
 
     runInTransaction(() => {
@@ -3901,7 +3928,7 @@ const submitCreateUserRequest = (u, dId, dep = 0) => {
     if (dealer.wallet < depositAmount) throw { status: 400, message: 'Dealer liquidity insufficient for requested allocation.' };
 
     const commRate = sanitizeNumber(u.commissionRate, 0);
-    if (commRate < 0 || commRate > 100) throw { status: 400, message: 'Commission rate must be between 0% and 100%.' };
+    assertUserCommissionWithinDealerLimit(commRate, dealer);
 
     const payload = {
         id: cleanId,
@@ -3956,7 +3983,7 @@ const submitUpdateUserRequest = (u, uId, dId) => {
     }
 
     const commRate = sanitizeNumber(u?.commissionRate, existing.commissionRate);
-    if (commRate < 0 || commRate > 100) throw { status: 400, message: 'Commission rate must be between 0% and 100%.' };
+    assertUserCommissionWithinDealerLimit(commRate, dealerAccount);
     const nextName = typeof u?.name === 'string' && u.name.trim() ? u.name.trim() : existing.name;
     const suppliedPassword = typeof u?.password === 'string' ? u.password : '';
     const passwordChanged = Boolean(suppliedPassword && suppliedPassword !== existing.password);
