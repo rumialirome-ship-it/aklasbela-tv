@@ -111,6 +111,8 @@ const generateUniqueComboPairs = (rawDigits: string): {
         }
     }
 
+    uniqueDigits.sort((a, b) => a.localeCompare(b));
+
     const pairs: string[] = [];
     for (let i = 0; i < uniqueDigits.length; i++) {
         for (let j = i + 1; j < uniqueDigits.length; j++) {
@@ -511,7 +513,7 @@ export const parseAdvancedBulkInput = (
 
         if (lineDuplicates.length > 0) {
             const dupSummary = lineDuplicates
-                .map(d => `${d.label} ${d.number}`)
+                .map(d => `${d.label} ${d.number}${d.firstLine !== lineNumber ? ` (L${d.firstLine})` : ''}`)
                 .join(', ');
             warnings.push(`Duplicate skipped (${lineDuplicates.length}): ${dupSummary}`);
         }

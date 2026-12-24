@@ -111,8 +111,15 @@ export const BulkBetPreview: React.FC<BulkBetPreviewProps> = ({
                                 )}
                             </div>
 
-                            <div className="text-right ml-auto">
-                                <span className="text-slate-400 mr-1.5">{result.totalEntries} #</span>
+                            <div className="text-right ml-auto flex flex-wrap items-center justify-end gap-x-2">
+                                {breakdown.combo.count > 0 && (
+                                    <span className="text-fuchsia-300">
+                                        {breakdown.combo.count} combo{breakdown.combo.count > 1 ? 's' : ''}
+                                    </span>
+                                )}
+                                <span className="text-slate-400">
+                                    {result.totalEntries} entr{result.totalEntries === 1 ? 'y' : 'ies'}
+                                </span>
                                 <strong className={result.hasErrors ? 'text-amber-300' : 'text-white'}>
                                     PKR {result.totalStake.toLocaleString()}
                                 </strong>
@@ -174,7 +181,7 @@ export const BulkBetPreview: React.FC<BulkBetPreviewProps> = ({
                                                             </span>
                                                             {seg.sourceDigits && (
                                                                 <span className="text-fuchsia-200/80 text-[10px]">
-                                                                    K {seg.sourceDigits} →
+                                                                    K {seg.sourceDigits} ({seg.numbers.length} pairs) →
                                                                 </span>
                                                             )}
                                                             <span className={`${st.text} break-words`}>
