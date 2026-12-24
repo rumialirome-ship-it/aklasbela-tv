@@ -87,8 +87,9 @@ const kindToLabel = (kind: BulkEntryKind): string => {
 };
 
 /**
- * Generates unique unordered 2-digit combinations (i < j) from unique digits.
- * Example: "123" -> ["12", "13", "23"]
+ * Generates all unique ordered 2-digit combinations (i !== j) from unique digits: n * (n - 1).
+ * Reversed pairs (e.g. "12" and "21") are distinct bets; same-digit pairs (e.g. "11") are excluded.
+ * Example: "1234" -> ["12", "13", "14", "21", "23", "24", "31", "32", "34", "41", "42", "43"]
  */
 const generateUniqueComboPairs = (rawDigits: string): {
     uniqueDigits: string[];
@@ -115,8 +116,10 @@ const generateUniqueComboPairs = (rawDigits: string): {
 
     const pairs: string[] = [];
     for (let i = 0; i < uniqueDigits.length; i++) {
-        for (let j = i + 1; j < uniqueDigits.length; j++) {
-            pairs.push(uniqueDigits[i] + uniqueDigits[j]);
+        for (let j = 0; j < uniqueDigits.length; j++) {
+            if (i !== j) {
+                pairs.push(uniqueDigits[i] + uniqueDigits[j]);
+            }
         }
     }
 
